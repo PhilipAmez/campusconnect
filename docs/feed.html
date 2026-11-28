@@ -2,11 +2,16 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#000000">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Skrolz - Video Feed</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
     <link rel="stylesheet" href="feed.css">
+    <style>
+        /* Stop the phone browser's own pull-to-refresh (full page reload) from firing when the
+           user scrolls back up to the top of the feed. The feed has its own pull-to-refresh. */
+        html, body { overscroll-behavior-y: none; }
+        .feed-container { overscroll-behavior-y: contain; }
+    </style>
   <script src="js/a11y.js" defer></script>
   <script type="module" src="js/moderation-banner.js"></script>
 </head>
@@ -249,7 +254,6 @@
         // Import supabase client
         import { supabase } from './js/supabaseClient.js';
         import { initGlobalTheme, toggleLightDarkTheme } from './js/themeManager.js';
-        import { showSponsoredSlide } from './js/feed-ads.js';
         import { getCurrentUserContext, isSameInstitution, mixCampusFirstItems, renderCampusIndicator, resolveCampus } from './js/campusDiscovery.js';
         
         // App state
@@ -964,19 +968,13 @@
                     (!post.media_type && post.media_url &&
                      /\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(post.media_url));
 
-                // Text-only posts have no media_url; without this guard the page asked the
-                // server for the file named "null" (404) twice per post.
-                const hasMedia = !!(post.media_url && String(post.media_url).trim());
-                const noVisual = isImage || !hasMedia;
-                const mediaElement = !hasMedia
-                    ? `<div class="video-player no-media" role="img" aria-label="${escapeHtml(post.title || 'Text post')}" style="background: linear-gradient(160deg, #1a1a2e, #2d2166);"></div>`
-                    : isImage
+                const mediaElement = isImage
                     ? `<img src="${post.media_url}" class="video-player" alt="${escapeHtml(post.title || post.content || 'Post image')}" loading="lazy" style="object-fit: contain;">`
                     : `<video class="video-player" loop muted playsinline preload="metadata">
                            <source src="${post.media_url}" type="${post.media_url && post.media_url.includes('.webm') ? 'video/webm' : 'video/mp4'}">
                        </video>`;
 
-                const scrubbingPlayerHtml = noVisual ? '' :
+                const scrubbingPlayerHtml = isImage ? '' :
                     `<video id="scrubbingPlayer-${post.id}" muted playsinline preload="metadata" style="display:none; position:absolute; pointer-events:none;">
                         <source src="${post.media_url}" type="${post.media_url && post.media_url.includes('.webm') ? 'video/webm' : 'video/mp4'}">
                     </video>`;
@@ -995,7 +993,7 @@
                             </div>
                         </div>
                     </div>
-                    <div class="video-controls-overlay" ${noVisual ? 'style="display: none;"' : ''}>
+                    <div class="video-controls-overlay" ${isImage ? 'style="display: none;"' : ''}>
                         <i class="fas fa-play play-pause-btn" id="playPauseBtn-${post.id}"></i>
                     </div>
                     <div class="video-info">
@@ -1058,10 +1056,10 @@
                             <div class="action-count">Report</div>
                         </div>
                         ` : ''}
-                        ${currentUserId && post.user_id === currentUserId ? '<div role="button" tabindex="0" aria-label="Delete post" class="action-item delete-action" onclick="deletePost(\'' + post.id + '\')"><div class="action-icon delete-post"><i class="fas fa-trash-alt" style="font-size:0.9rem;"></i></div><div class="action-count">Delete</div></div>' : ''}
+                        ${currentUserId && post.user_id === currentUserId ? '<div role="button" tabindex="0" aria-label="Delete post" class="action-item delete-action" onclick="deletePost(\'' + post.id + '\')"><div class="action-icon delete-post"><i class="fas fa-trash-alt" style="font-size:0.9rem;"></i></div><div class="action-count">Delete</div></div>' : `<div role="button" tabindex="0" aria-label="Report post" class="action-item" onclick="openReportModal('${post.id}', '${post.user_id}')"><div class="action-icon"><i class="fas fa-flag" style="font-size:0.9rem;"></i></div><div class="action-count">Report</div></div>`}
                         ` : ''}
                     </div>
-                    <div class="bottom-controls-bar" ${noVisual ? 'style="display: none;"' : ''}>
+                    <div class="bottom-controls-bar" ${isImage ? 'style="display: none;"' : ''}>
                         <div class="progress-bar-container" id="progressBarContainer-${post.id}">
                             <div class="progress-bar">
                                 <div class="progress-fill" id="progressFill-${post.id}"></div>
@@ -1328,14 +1326,6 @@
           
             // Set up intersection observer after videos are loaded
             setupIntersectionObserver();
-            // One sponsored slide in the main For You feed only (not shared links or profile feeds).
-            // The database decides whether an ad is eligible; if not, nothing is added.
-            {
-                const sp = new URLSearchParams(window.location.search);
-                if (currentFeedType === 'for-you' && !sp.has('videoId') && !sp.has('userId')) {
-                    showSponsoredSlide(supabase, feed);
-                }
-            }
             renderTopBar(); // Render the static top bar
 
             // Re-attach event listeners for newly created elements like feed tabs
@@ -2580,7 +2570,7 @@
                     setTimeout(() => {
                         videoContainer.remove();
                         // If feed is now empty, refresh to show empty state
-                        const remaining = document.querySelectorAll('.video-container:not(.sponsored-slide)').length;
+                        const remaining = document.querySelectorAll('.video-container').length;
                         if (remaining === 0) {
                             fetchPostsFromDatabase();
                         }
@@ -3225,7 +3215,7 @@
                     // The simple search doesn't have a relevance score, so we sort client-side if needed.
                     sortAndRenderResults(enrichedResults, sortOrder);
                 } else {
-                    searchResultsContainer.innerHTML = `<div style="text-align: center; opacity: 0.7; padding-top: 2rem;">No results found for "${escapeHtml(query)}"</div>`;
+                    searchResultsContainer.innerHTML = `<div style="text-align: center; opacity: 0.7; padding-top: 2rem;">No results found for "${query}"</div>`;
                 }
             } catch (error) {
                 console.error('Error performing search:', error);
