@@ -4,6 +4,31 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
+    <!-- Signed-in visitors skip the landing page: if this browser holds a saved
+         PeerLoom session, go straight to the app (login.html routes students,
+         lecturers and staff to the right dashboard, and shows the login form
+         if the session has expired). The page is hidden meanwhile so the
+         landing page never flashes. Links from inside the site, ?stay=1 and
+         crawlers (no session) still see this page normally. -->
+    <script>
+    (function () {
+        try {
+            var sameSite = document.referrer && new URL(document.referrer).origin === location.origin;
+            if (sameSite || /[?&]stay=1\b/.test(location.search)) return;
+            var raw = localStorage.getItem('sb-mdofjippejpqylwuzsqp-auth-token');
+            if (!raw) return;
+            var s = JSON.parse(raw);
+            if (!s || !s.refresh_token) return;
+            document.documentElement.style.visibility = 'hidden';
+            window.addEventListener('pageshow', function (e) {
+                if (e.persisted) document.documentElement.style.visibility = '';
+            });
+            setTimeout(function () { document.documentElement.style.visibility = ''; }, 4000);
+            location.replace('login.html');
+        } catch (e) { /* no usable session: show the landing page */ }
+    })();
+    </script>
+
     <!-- ============================================================
          PRIMARY SEO TAGS
     ============================================================ -->
@@ -1036,9 +1061,7 @@
                     <h2 id="hero-heading" class="text-5xl font-bold mb-4">
                         PeerLoom — Connect with Classmates
                     </h2>
-                    <p class="text-xl mb-3">Study groups, group chat, quizzes and live classes for students on your campus.</p>
-                    <p class="text-lg mb-3">Form your squad. Share knowledge. <strong>Pass everything.💯</strong></p>
-                    <p class="text-base mb-6" id="trial-note">Your first month is free, no card needed. After that, membership is GHS 6/month (or GHS 69.84/year).</p>
+                    <p class="text-xl mb-6">Form your squad. Share knowledge. <strong>Pass everything.💯</strong></p>
                     <button class="cta-button water-glass" id="get-started-button" aria-label="Get started with PeerLoom">
                         <span>Get Started</span>
                         <i class="fas fa-glass-water" aria-hidden="true"></i>

@@ -92,21 +92,56 @@ function ensureLockStyles() {
     .pl-membership-lock .pl-lock-text { flex: 1 1 220px; font-size: 13.5px; line-height: 1.45; }
     .pl-membership-lock .pl-lock-text strong { display: block; font-size: 14px; margin-bottom: 2px; }
     .pl-membership-lock .pl-lock-btn {
-      flex-shrink: 0; display: inline-flex; align-items: center; gap: 7px;
-      border: none; border-radius: 999px; padding: 11px 20px;
+      flex-shrink: 0; border: none; border-radius: 999px; padding: 10px 18px;
       font-weight: 700; font-size: 13px; cursor: pointer; color: #fff;
       background: linear-gradient(135deg, var(--purple-border, #8a2be2), var(--accent, #a855f7));
-      box-shadow: 0 4px 14px rgba(138,43,226,0.28);
-      transition: transform .15s ease, box-shadow .15s ease, filter .15s ease;
+      transition: transform .15s ease, box-shadow .15s ease;
     }
-    .pl-membership-lock .pl-lock-btn i { font-size: 12px; }
-    .pl-membership-lock .pl-lock-btn:hover { transform: translateY(-1px); box-shadow: 0 8px 22px rgba(138,43,226,0.4); filter: brightness(1.05); }
+    .pl-membership-lock .pl-lock-btn:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(138,43,226,0.35); }
     .pl-membership-lock .pl-lock-btn:active { transform: scale(0.97); }
     @media (prefers-color-scheme: dark) {
       .pl-membership-lock { background: rgba(168,85,247,0.08); }
     }
   `;
   document.head.appendChild(style);
+}
+
+// ---------- "Activate" vs "Reactivate" ----------
+// Brand-new members have never paid, so for them the button must say
+// "Activate". Only someone who has had a paid membership before (it may
+// have since expired) is "reactivating". A PENDING row is an unpaid
+// checkout attempt, so it does not count.
+let _everPaidPromise = null;
+export function hasHadPaidMembership() {
+  if (!_everPaidPromise) {
+    _everPaidPromise = (async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) return false;
+        const { data, error } = await supabase
+          .from('subscriptions')
+          .select('user_id')
+          .eq('user_id', session.user.id)
+          .eq('status', 'ACTIVE_PAID')
+          .limit(1);
+        if (error) return false;
+        return Array.isArray(data) && data.length > 0;
+      } catch (_) {
+        return false;
+      }
+    })();
+  }
+  return _everPaidPromise;
+}
+
+// Updates every [data-pl-activate] label inside el once we know the answer.
+function applyActivateWording(el) {
+  hasHadPaidMembership().then((again) => {
+    if (!again) return;
+    el.querySelectorAll('[data-pl-activate]').forEach((n) => {
+      n.textContent = n.textContent.replace(/^Activate\b/, 'Reactivate').replace(/\bactivate\b/, 'reactivate');
+    });
+  });
 }
 
 /**
@@ -123,14 +158,15 @@ export function buildComposerLock({ onReactivate } = {}) {
     <span class="pl-lock-icon">🔒</span>
     <span class="pl-lock-text">
       <strong>PARTICIPATION IS INACTIVE</strong>
-      You can still read this conversation. Reactivate your PeerLoom membership for GHS 6/month to participate in your group.
+      You can still read this conversation. <span data-pl-activate>Activate</span> your PeerLoom membership for GHS 6/month to participate in your group.
     </span>
-    <button type="button" class="pl-lock-btn"><i class="fas fa-crown"></i> Reactivate Membership</button>
+    <button type="button" class="pl-lock-btn" data-pl-activate>Activate Membership</button>
   `;
   el.querySelector('.pl-lock-btn').addEventListener('click', () => {
     if (onReactivate) onReactivate();
     else window.location.href = 'membership.html';
   });
+  applyActivateWording(el);
   return el;
 }
 
@@ -143,14 +179,15 @@ export function buildQuizLock({ onReactivate } = {}) {
     <span class="pl-lock-icon">🔒</span>
     <span class="pl-lock-text">
       <strong>QUIZ ACCESS LOCKED</strong>
-      Your group has an available quiz. Activate your PeerLoom membership to take it. GHS 6/month.
+      Your group has an available quiz. <span data-pl-activate>Activate</span> your PeerLoom membership to take it. GHS 6/month.
     </span>
-    <button type="button" class="pl-lock-btn"><i class="fas fa-crown"></i> Reactivate Membership</button>
+    <button type="button" class="pl-lock-btn" data-pl-activate>Activate Membership</button>
   `;
   el.querySelector('.pl-lock-btn').addEventListener('click', () => {
     if (onReactivate) onReactivate();
     else window.location.href = 'membership.html';
   });
+  applyActivateWording(el);
   return el;
 }
 
@@ -165,7 +202,7 @@ export function buildLecturerLock({ feature = 'this tool', onReactivate } = {}) 
       <strong>LECTURER ACCESS INACTIVE</strong>
       Your complimentary PeerLoom Lecturer Access has ended. Choose a lecturer membership plan to use ${feature} again.
     </span>
-    <button type="button" class="pl-lock-btn"><i class="fas fa-crown"></i> View Plans</button>
+    <button type="button" class="pl-lock-btn">View Plans</button>
   `;
   el.querySelector('.pl-lock-btn').addEventListener('click', () => {
     if (onReactivate) onReactivate();
