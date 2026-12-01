@@ -9,6 +9,7 @@
 import { supabase } from './js/supabaseClient.js';
 import { createAdsModule } from './js/cc-ads.js';
 import { createSupportModule } from './js/cc-support.js';
+import { playLogout } from './js/logout-animation.js';
 
 // ---------- lecturer detection matches login.html's own logic ----------
 // (is_lecturer boolean OR role/level/custom_level === 'lecturer' — the
@@ -196,9 +197,18 @@ function showDenied(message) {
 }
 
 document.getElementById('ccDeniedBack')?.addEventListener('click', () => window.location.href = 'dashboard.html');
-document.getElementById('ccDeniedSignOut')?.addEventListener('click', async () => {
-  await supabase.auth.signOut();
-  window.location.href = 'login.html?redirect=' + encodeURIComponent('command-center.html');
+// Ends the session for real. If the server can't be reached the session would
+// otherwise stay in this browser, so fall back to clearing it locally.
+async function signOutEverywhere() {
+  const { error } = await supabase.auth.signOut();
+  if (error) await supabase.auth.signOut({ scope: 'local' });
+}
+
+document.getElementById('ccDeniedSignOut')?.addEventListener('click', () => {
+  playLogout({
+    signOut: signOutEverywhere,
+    redirect: 'login.html?redirect=' + encodeURIComponent('command-center.html'),
+  }).catch((err) => console.error('Sign-out failed:', err));
 });
 
 // ============================================================
@@ -576,9 +586,15 @@ function initShell() {
   document.getElementById('ccSidebarBackdrop').addEventListener('click', closeMobileSidebar);
 
   // logout
-  document.getElementById('ccLogoutBtn').addEventListener('click', async () => {
-    await supabase.auth.signOut();
-    window.location.href = 'login.html';
+  document.getElementById('ccLogoutBtn').addEventListener('click', () => {
+    playLogout({
+      signOut: signOutEverywhere,
+      name: displayName(state.adminProfile),
+      redirect: 'login.html?message=logged_out',
+    }).catch((err) => {
+      console.error('Sign-out failed:', err);
+      alert('Could not sign out. Please check your connection and try again.');
+    });
   });
 
   // theme
