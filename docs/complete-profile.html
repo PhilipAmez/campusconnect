@@ -37,8 +37,8 @@
 <body>
     <div class="card">
         <a href="index.html" class="logo"><img src="logo.png" alt="Peerloom" onerror="this.style.display='none'"></a>
-        <h1>Complete your profile</h1>
-        <p class="sub">One last step. Tell us where you study so we can put you with the right classmates.</p>
+        <h1 id="pageTitle">Complete your profile</h1>
+        <p class="sub" id="pageSub">One last step. Tell us where you study so we can put you with the right classmates.</p>
 
         <div id="loading"><i class="fas fa-spinner fa-spin"></i> Loading&hellip;</div>
 
@@ -189,10 +189,15 @@
         return null
     }
 
-    function goNext() {
+    const lecturerMode = new URLSearchParams(window.location.search).get('as') === 'lecturer'
+    const clearIntent = () => { try { localStorage.removeItem('pl_signup_intent') } catch (_) { /* ignore */ } }
+
+    function goNext(asLecturer = false) {
+        clearIntent()
         const params = new URLSearchParams(window.location.search)
         const redirect = safeRedirect(params.get('redirect') || localStorage.getItem('pendingRedirect'))
         if (redirect) { localStorage.removeItem('pendingRedirect'); window.location.replace(redirect); return }
+        if (asLecturer || lecturerMode) { window.location.replace('lecturer-dashboard.html'); return }
         const groupId = params.get('joinGroup') || localStorage.getItem('pendingGroupJoin')
         window.location.replace(groupId ? 'dashboard.html?joinGroup=' + encodeURIComponent(groupId) : 'dashboard.html')
     }
@@ -216,7 +221,9 @@
     }
 
     $('signOutBtn').addEventListener('click', async () => {
-        await supabase.auth.signOut()
+        clearIntent()
+        const { error: soErr } = await supabase.auth.signOut()
+        if (soErr) await supabase.auth.signOut({ scope: 'local' })
         window.location.replace('login.html')
     })
 
@@ -233,7 +240,24 @@
 
     const isLecturer = profile && (profile.is_lecturer === true || profile.role === 'lecturer')
     const complete = profile && String(profile.campus || '').trim() && String(profile.department || '').trim() && String(profile.level || '').trim()
-    if (isLecturer || complete) { goNext(); throw new Error('Nothing to complete') }
+    if (isLecturer) { goNext(true); throw new Error('Nothing to complete') }
+    if (complete && !lecturerMode) { goNext(); throw new Error('Nothing to complete') }
+
+    if (lecturerMode) {
+        // Lecturer variant: no username or level, institution + department + phone instead.
+        $('pageTitle').textContent = 'Confirm your lecturer details'
+        $('pageSub').textContent = 'One last step. Tell us where you teach. Staff verify every lecturer before lecturer tools unlock.'
+        $('username').closest('.field').style.display = 'none'
+        $('level').closest('.field').style.display = 'none'
+        $('username').required = false; $('level').required = false
+        document.querySelector('label[for="campus"]').textContent = 'Institution'
+        $('campus').options[0].textContent = 'Select your institution'
+        $('customCampus').placeholder = 'Type your institution name'
+        document.querySelector('label[for="contact"]').textContent = 'Phone number'
+        $('contact').required = true
+        const legal = document.querySelector('.legal')
+        if (legal) legal.innerHTML = 'By continuing you agree to our <a href="terms.html">Terms of Service</a> and <a href="privacy.html">Privacy Policy</a>. Lecturer access is free for your first year once staff have verified your account.'
+    }
 
     // Prefill from whatever Google / the profile already gave us.
     const meta = user.user_metadata || {}
@@ -251,19 +275,26 @@
         errorEl.style.display = 'none'
         const firstName = $('firstName').value.trim(), lastName = $('lastName').value.trim()
         const username = $('username').value.trim(), contact = $('contact').value.trim()
-        const campus = pick('campus', 'customCampus'), department = pick('department', 'customDepartment'), level = pick('level', 'customLevel')
+        const campus = pick('campus', 'customCampus'), department = pick('department', 'customDepartment')
+        const level = lecturerMode ? 'lecturer' : pick('level', 'customLevel')
 
         if (!firstName || !lastName) return showError('Please enter your first and last name.')
-        if (!/^@?[A-Za-z0-9_]{3,30}$/.test(username)) return showError('Username must be 3 to 30 letters, numbers or underscores.')
-        if (!campus || !department || !level) return showError('Please choose your campus, department and level.')
-        if (level.toLowerCase() === 'lecturer') return showError('Please choose a student level.')
+        if (lecturerMode) {
+            if (!campus || !department) return showError('Please choose your institution and department.')
+            if (!/^[0-9+() \-]{7,20}$/.test(contact)) return showError('Please enter a valid phone number.')
+        } else {
+            if (!/^@?[A-Za-z0-9_]{3,30}$/.test(username)) return showError('Username must be 3 to 30 letters, numbers or underscores.')
+            if (!campus || !department || !level) return showError('Please choose your campus, department and level.')
+            if (level.toLowerCase() === 'lecturer') return showError('Please choose a student level.')
+        }
 
         submitBtn.disabled = true
         submitBtn.textContent = 'Saving\u2026'
-        const args = {
-            p_first_name: firstName, p_last_name: lastName, p_username: username, p_contact: contact,
-            p_campus: campus, p_department: department, p_level: level
-        }
+        const rpcName = lecturerMode ? 'register_as_lecturer' : 'complete_my_profile'
+        const args = lecturerMode
+            ? { p_first_name: firstName, p_last_name: lastName, p_school: campus, p_department: department, p_phone: contact }
+            : { p_first_name: firstName, p_last_name: lastName, p_username: username, p_contact: contact,
+                p_campus: campus, p_department: department, p_level: level }
         // A dropped connection ("Failed to fetch") is retried; the function is safe to repeat.
         let error = null
         for (let attempt = 1; attempt <= 3; attempt++) {
@@ -273,7 +304,7 @@
                     await new Promise(r => setTimeout(r, 1200 * attempt))
                     await supabase.auth.refreshSession().catch(() => {})
                 }
-                const res = await supabase.rpc('complete_my_profile', args)
+                const res = await supabase.rpc(rpcName, args)
                 error = res.error
             } catch (err) {
                 error = err || { message: 'Failed to fetch' }
@@ -290,7 +321,7 @@
             if (/already complete/i.test(error.message)) return goNext()
             return showError(error.message || 'Something went wrong. Please try again.')
         }
-        goNext()
+        goNext(lecturerMode)
     })
 </script>
 </body>

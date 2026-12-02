@@ -557,7 +557,7 @@
         document.getElementById('pl-suspended-overlay').style.display = 'flex'
     }
 
-    function getRedirectUrl(profile = null, isSuperAdmin = false, needsProfile = false) {
+    function getRedirectUrl(profile = null, isSuperAdmin = false, needsProfile = false, lecturerIntent = false) {
         const params = new URLSearchParams(window.location.search)
         const explicitRedirect = params.get('redirect') || localStorage.getItem('pendingRedirect')
         const groupId = params.get('joinGroup') || localStorage.getItem('pendingGroupJoin')
@@ -566,6 +566,11 @@
         // Someone who just signed up with Google has no campus / department /
         // level yet: finish the profile first. (Any pending redirect or group
         // invite stays in localStorage and is used afterwards.)
+        // Came from the lecturer page's "Continue with Google": confirm the lecturer
+        // details first (staff still verify the account afterwards).
+        if (lecturerIntent && !isSuperAdmin && !isLecturer) {
+            return 'complete-profile.html?as=lecturer'
+        }
         if (needsProfile && !isSuperAdmin && !isLecturer) {
             return 'complete-profile.html'
         }
@@ -720,8 +725,18 @@
         const needsProfile = usedGoogle && !!profile &&
             (!String(profile.campus || '').trim() || !String(profile.department || '').trim() || !String(profile.level || '').trim())
 
+        // "I am a lecturer" intent saved by the lecturer page before the Google round trip (valid 30 min).
+        let lecturerIntent = false
+        try {
+            const raw = JSON.parse(localStorage.getItem('pl_signup_intent') || 'null')
+            const fresh = raw && raw.type === 'lecturer' && Date.now() - Number(raw.at || 0) < 30 * 60 * 1000
+            lecturerIntent = !!fresh && usedGoogle
+            const alreadyLecturer = profile && (profile.is_lecturer === true || profile.role === 'lecturer' || profile.level === 'lecturer' || profile.custom_level === 'lecturer')
+            if (raw && (!fresh || alreadyLecturer || isSuperAdmin)) localStorage.removeItem('pl_signup_intent')
+        } catch (_) { /* ignore */ }
+
         setTimeout(() => {
-            window.location.href = getRedirectUrl(profile, isSuperAdmin, needsProfile)
+            window.location.href = getRedirectUrl(profile, isSuperAdmin, needsProfile, lecturerIntent)
         }, 1000)
     }
 
