@@ -363,6 +363,14 @@ async function saveResource(container, editingId, { asDraft }) {
       throw new Error('Your PeerLoom Lecturer Access is inactive. Reactivate it to upload new resources.');
     }
 
+    // Re-saving something that is already live must not post a second chat
+    // card or notify students again.
+    let wasPublished = false;
+    if (editingId) {
+      const { data: prev } = await supabase.from('resources').select('status').eq('id', editingId).maybeSingle();
+      wasPublished = prev?.status === 'published';
+    }
+
     const payload = {
       title,
       description,
@@ -393,7 +401,7 @@ async function saveResource(container, editingId, { asDraft }) {
       payload.external_url = null;
     }
 
-    if (!asDraft) payload.published_at = new Date().toISOString();
+    if (!asDraft && !wasPublished) payload.published_at = new Date().toISOString();
 
     let savedResource;
     if (editingId) {
@@ -406,16 +414,20 @@ async function saveResource(container, editingId, { asDraft }) {
       savedResource = data;
     }
 
-    if (!asDraft && savedResource) {
+    if (!asDraft && savedResource && !wasPublished) {
       await postResourceCardToChat(savedResource);
-      notifyGroupMembers(supabase, {
-        groupIds: groupId,
-        type: 'new_resource',
-        content: `New resource shared: "${savedResource.title}"`,
-        postId: savedResource.id,
-        origin: 'resource',
-        senderId: state.profile.id
-      });
+      try {
+        await notifyGroupMembers(supabase, {
+          groupIds: groupId,
+          type: 'new_resource',
+          content: `New resource shared: "${savedResource.title}"`,
+          postId: savedResource.id,
+          origin: 'resource',
+          senderId: state.profile.id
+        });
+      } catch (notifyError) {
+        console.warn('Resource saved, but notifying students failed:', notifyError);
+      }
     }
 
     state.selectedFile = null;
@@ -428,7 +440,8 @@ async function saveResource(container, editingId, { asDraft }) {
     await refresh(container, null);
   } catch (err) {
     console.error('Failed to save resource:', err);
-    showLecturerNotice('Could not save', 'Something went wrong saving this resource. Please try again.', 'error');
+    const known = /PeerLoom|inactive|Reactivate/i.test(err?.message || '');
+    showLecturerNotice('Could not save', known ? err.message : 'Something went wrong saving this resource. Please try again.', 'error');
   } finally {
     publishBtn.disabled = false;
     draftBtn.disabled = false;

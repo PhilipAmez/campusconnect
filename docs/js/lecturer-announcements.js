@@ -240,7 +240,10 @@ function readComposerValues(container) {
   };
 }
 
+let announcementSaving = false;
+
 async function saveAnnouncement(container, editingId, { asDraft }) {
+  if (announcementSaving) return;
   const values = readComposerValues(container);
 
   if (!values.title || !values.message) {
@@ -271,8 +274,8 @@ async function saveAnnouncement(container, editingId, { asDraft }) {
     type: 'system_announcement',
     priority: values.importance === 'urgent' ? 3 : values.importance === 'important' ? 2 : 1
   };
-  if (!asDraft && !isScheduled) payload.published_at = now;
 
+  announcementSaving = true;
   try {
     // PeerLoom membership gate (spec item #13): only a NEW announcement is
     // blocked once a lecturer's free year/paid plan has lapsed — editing an
@@ -281,6 +284,14 @@ async function saveAnnouncement(container, editingId, { asDraft }) {
     if (!editingId && !(await canAccess('lecturer_announcements'))) {
       throw new Error('Your PeerLoom Lecturer Access is inactive. Reactivate it to post new announcements.');
     }
+
+    // Re-saving an announcement that is already live must not notify students again.
+    let wasPublished = false;
+    if (editingId) {
+      const { data: prev } = await supabase.from('announcements').select('status').eq('id', editingId).maybeSingle();
+      wasPublished = prev?.status === 'published';
+    }
+    if (!asDraft && !isScheduled && !wasPublished) payload.published_at = now;
 
     let savedResult;
     if (editingId) {
@@ -292,15 +303,19 @@ async function saveAnnouncement(container, editingId, { asDraft }) {
       savedResult = data;
     }
 
-    if (!asDraft && !isScheduled && values.group_id) {
-      await notifyGroupMembers(supabase, {
-        groupIds: values.group_id,
-        type: 'new_announcement',
-        content: `New announcement: "${values.title}"`,
-        postId: savedResult?.id || editingId,
-        origin: 'announcement',
-        senderId: state.profile.id
-      });
+    if (!asDraft && !isScheduled && values.group_id && !wasPublished) {
+      try {
+        await notifyGroupMembers(supabase, {
+          groupIds: values.group_id,
+          type: 'new_announcement',
+          content: `New announcement: "${values.title}"`,
+          postId: savedResult?.id || editingId,
+          origin: 'announcement',
+          senderId: state.profile.id
+        });
+      } catch (notifyError) {
+        console.warn('Announcement saved, but notifying students failed:', notifyError);
+      }
     }
 
     showLecturerNotice(
@@ -312,7 +327,10 @@ async function saveAnnouncement(container, editingId, { asDraft }) {
     await refresh(container, null);
   } catch (err) {
     console.error('Failed to save announcement:', err);
-    showLecturerNotice('Could not save', 'Something went wrong saving this announcement. Please try again.', 'error');
+    const known = /PeerLoom|inactive|Reactivate/i.test(err?.message || '');
+    showLecturerNotice('Could not save', known ? err.message : 'Something went wrong saving this announcement. Please try again.', 'error');
+  } finally {
+    announcementSaving = false;
   }
 }
 

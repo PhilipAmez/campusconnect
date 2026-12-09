@@ -42,6 +42,65 @@ let quizState = null;
 let currentDraftId = null;
 let currentPreviewMode = 'desktop';
 let lastLoadedProfile = null;
+// Status the quiz currently has in the database (null while it's brand new).
+let loadedStatus = null;
+// Set by Edit / Duplicate so the builder opens that quiz instead of a blank one.
+let openForEdit = false;
+// Last list that was fetched, so search / filters work without refetching.
+let listCache = [];
+const ALLOWED_VISIBILITY = ['institution', 'group', 'private', 'public'];
+
+function resetQuizSession() {
+  quizState = null;
+  currentDraftId = null;
+  loadedStatus = null;
+}
+
+function toIsoOrNull(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+// Updates a quiz's status and PROVES it worked. A plain supabase update never
+// throws on a database error, and Row Level Security can quietly update zero
+// rows, so the old code showed "Quiz archived" even when nothing changed.
+async function setQuizStatus(quizId, status) {
+  const { data, error } = await supabase
+    .from('quizzes')
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq('id', quizId)
+    .select('id');
+  if (error) throw error;
+  if (!data || !data.length) throw new Error('The quiz could not be updated (no permission or it no longer exists).');
+}
+
+function validateQuiz(state, { publishing }) {
+  const problems = [];
+  if (publishing && !String(state.title || '').trim()) problems.push('Give the quiz a title.');
+  if (!(Number(state.time_limit) >= 1)) problems.push('Time limit must be at least 1 minute.');
+  if (!(Number(state.attempts_allowed) >= 1)) problems.push('Attempts allowed must be at least 1.');
+  const open = toIsoOrNull(state.open_date);
+  const close = toIsoOrNull(state.close_date);
+  if (open && close && new Date(close) <= new Date(open)) problems.push('The close date must be after the open date.');
+  if (publishing) {
+    const questions = state.questions || [];
+    if (!questions.length) problems.push('Add at least one question.');
+    questions.forEach((q, i) => {
+      const n = i + 1;
+      if (!String(q.prompt || '').trim()) problems.push(`Question ${n} has no text.`);
+      if (!(Number(q.points) >= 1)) problems.push(`Question ${n} needs at least 1 point.`);
+      if (q.type === 'mcq') {
+        const opts = q.options || [];
+        if (opts.length < 2) problems.push(`Question ${n} needs at least 2 options.`);
+        else if (opts.some((o) => !String(o.text || '').trim())) problems.push(`Question ${n} has an empty option.`);
+        if (Number(q.correct_option) < 0 || Number(q.correct_option) >= opts.length) problems.push(`Pick the correct answer for question ${n}.`);
+      }
+    });
+    if (!(state.target_groups || []).length) problems.push('Select at least one course group. Students only see quizzes that are sent to a group.');
+  }
+  return problems;
+}
 
 function escapeHtml(value = '') {
   return String(value)
@@ -151,7 +210,7 @@ async function loadQuizzes(profile, status) {
     .from('quizzes')
     .select(`id, title, status, quiz_type, time_limit, open_date, close_date, created_at, quiz_questions(id), quiz_groups(group_id, groups(id, name, course_code))`)
     .eq('institution', profile.institution)
-    .eq('status', status)
+    .in('status', status === 'draft' ? ['draft'] : ['published', 'closed', 'archived'])
     .eq('is_deleted', false)
     .order('created_at', { ascending: false });
 
@@ -176,7 +235,9 @@ async function loadQuizDraft(quizId, profile) {
 
   if (error || !data) return null;
 
-  const questions = (data.quiz_questions || []).map((question) => ({
+  const questions = [...(data.quiz_questions || [])]
+    .sort((a, b) => (a.question_order || 0) - (b.question_order || 0))
+    .map((question) => ({
     id: question.id,
     type: question.question_type,
     prompt: question.prompt || '',
@@ -205,7 +266,7 @@ async function loadQuizDraft(quizId, profile) {
     close_date: data.close_date || '',
     attempts_allowed: data.attempts_allowed || 1,
     allow_review: data.allow_review || false,
-    visibility: data.visibility || 'institution',
+    visibility: data.visibility === 'group' ? 'group' : 'institution',
     status: data.status || 'draft',
     institution: data.institution || profile?.institution || 'Your institution',
     target_groups,
@@ -213,105 +274,122 @@ async function loadQuizDraft(quizId, profile) {
   };
 
   currentDraftId = quizId;
+  loadedStatus = data.status || 'draft';
+  quizState.__loadedFor = quizId;
   return quizState;
 }
 
 async function saveQuiz(payload, profile, isPublishing = false) {
   // PeerLoom membership gate (spec item #14): covers draft save, draft
-  // update, AND publish — a lecturer outside their free year/paid plan
-  // can't create or edit quiz content at all, matching the
-  // trg_entitled_quiz_builder database trigger this backs up (it fires on
-  // every INSERT and on an UPDATE by the quiz's own creator, regardless of
-  // draft/published status). Existing quizzes/drafts are never touched —
-  // this only blocks a new write attempt.
+  // update, AND publish. The database enforces the same rule.
   if (!(await canAccess('lecturer_quiz_builder'))) {
     throw new Error('Your PeerLoom Lecturer Access is inactive. Reactivate it to create, edit, or publish quizzes.');
   }
 
-  const normalized = {
-    ...payload,
-    institution: profile?.institution || payload.institution || 'Your institution',
-    status: isPublishing ? 'published' : payload.status || 'draft',
-    updated_at: new Date().toISOString(),
-    published_at: isPublishing ? new Date().toISOString() : null,
-    closed_at: null
-  };
+  const problems = validateQuiz(payload, { publishing: isPublishing });
+  if (problems.length) {
+    const err = new Error(problems.join(' '));
+    err.__plValidation = true;
+    throw err;
+  }
 
+  const wasStatus = loadedStatus;
+  // Saving edits must never silently change a quiz's status. A publish is
+  // finished last, once the questions and groups are safely saved.
+  let statusToSave;
+  if (isPublishing) statusToSave = wasStatus || 'draft';
+  else if (wasStatus === 'closed' || wasStatus === 'archived') statusToSave = wasStatus;
+  else if (wasStatus === 'published' && payload.status === 'published') statusToSave = 'published';
+  else statusToSave = 'draft';
+
+  const visibility = ALLOWED_VISIBILITY.includes(payload.visibility) ? payload.visibility : 'institution';
   const quizPayload = {
-    title: normalized.title,
-    description: normalized.description,
-    instructions: normalized.instructions,
-    quiz_type: normalized.quiz_type,
-    time_limit: normalized.time_limit,
-    open_date: normalized.open_date || null,
-    close_date: normalized.close_date || null,
-    attempts_allowed: normalized.attempts_allowed,
-    allow_review: !!normalized.allow_review,
-    visibility: normalized.visibility,
+    title: payload.title,
+    description: payload.description,
+    instructions: payload.instructions,
+    quiz_type: payload.quiz_type,
+    time_limit: payload.time_limit,
+    open_date: toIsoOrNull(payload.open_date),
+    close_date: toIsoOrNull(payload.close_date),
+    attempts_allowed: payload.attempts_allowed,
+    allow_review: !!payload.allow_review,
+    visibility,
     creator_id: profile?.id || null,
-    institution: normalized.institution,
-    status: normalized.status,
-    updated_at: normalized.updated_at,
-    published_at: normalized.published_at,
-    closed_at: normalized.closed_at,
+    institution: profile?.institution || payload.institution || 'Your institution',
+    status: statusToSave,
+    updated_at: new Date().toISOString(),
     is_deleted: false
   };
+  if (statusToSave === 'draft') {
+    quizPayload.published_at = null;
+    quizPayload.closed_at = null;
+  }
 
   let quizId = currentDraftId;
 
   if (quizId) {
-    const { error } = await supabase.from('quizzes').update(quizPayload).eq('id', quizId);
+    const { data, error } = await supabase.from('quizzes').update(quizPayload).eq('id', quizId).select('id');
     if (error) throw error;
+    if (!data || !data.length) throw new Error('This quiz could not be saved. It may have been deleted. Please reopen it from your list.');
   } else {
     const { data, error } = await supabase.from('quizzes').insert(quizPayload).select('id').single();
     if (error) throw error;
     quizId = data?.id;
     currentDraftId = quizId;
+    loadedStatus = statusToSave;
   }
+  if (quizState) quizState.__loadedFor = quizId;
 
-  await supabase.from('quiz_questions').delete().eq('quiz_id', quizId);
-  const questionRows = normalized.questions.map((question, index) => ({
-    quiz_id: quizId,
-    question_order: index + 1,
+  // Questions are saved in ONE atomic server-side step that keeps each
+  // question's id. The old delete-everything-then-reinsert approach wiped
+  // every student's saved answers (answers are tied to question ids) each
+  // time a quiz that had attempts was edited or re-published.
+  const questionRows = (payload.questions || []).map((question) => ({
+    id: question.id,
     question_type: question.type,
     prompt: question.prompt,
     points: question.points,
-    required: question.required,
+    required: !!question.required,
     explanation: question.explanation,
     character_limit: question.character_limit || null,
-    options: question.options || [],
+    options: question.type === 'mcq' ? (question.options || []) : [],
     correct_option: question.correct_option || 0,
-    shuffle_options: question.shuffle_options || false
+    shuffle_options: !!question.shuffle_options
   }));
+  const { error: questionError } = await supabase.rpc('save_quiz_questions', { p_quiz_id: quizId, p_questions: questionRows });
+  if (questionError) throw questionError;
 
-  if (questionRows.length) {
-    const { error: questionError } = await supabase.from('quiz_questions').insert(questionRows);
-    if (questionError) throw questionError;
-  }
-
-  // A raw client-side delete().insert() pair on quiz_groups here used to
-  // silently fail: the delete's result was never checked (Supabase doesn't
-  // throw on a database error), and when it quietly failed, old group rows
-  // survived and the next insert collided with them — the exact "duplicate
-  // key value violates... quiz_groups_quiz_id_group_id_key" error on every
-  // republish. One atomic server-side function instead, same fix already
-  // proven for deleteQuiz()/delete_quiz_cascade.
   const { error: groupError } = await supabase.rpc('set_quiz_target_groups', {
     p_quiz_id: quizId,
-    p_group_ids: normalized.target_groups?.length ? normalized.target_groups : [],
+    p_group_ids: payload.target_groups?.length ? payload.target_groups : [],
   });
   if (groupError) throw groupError;
 
-  if (normalized.target_groups?.length) {
-    if (isPublishing) {
+  let finalStatus = statusToSave;
+  if (isPublishing) {
+    const publishPatch = { status: 'published', closed_at: null, updated_at: new Date().toISOString() };
+    if (wasStatus !== 'published') publishPatch.published_at = new Date().toISOString();
+    const { data, error } = await supabase.from('quizzes').update(publishPatch).eq('id', quizId).select('id');
+    if (error) throw error;
+    if (!data || !data.length) throw new Error('The quiz was saved but could not be published. Please try again.');
+    finalStatus = 'published';
+  }
+  loadedStatus = finalStatus;
+  if (quizState) quizState = { ...quizState, status: finalStatus, __loadedFor: quizId };
+
+  // Students are told once, the first time a quiz goes live, not on every re-save.
+  if (isPublishing && wasStatus !== 'published' && payload.target_groups?.length) {
+    try {
       await notifyGroupMembers(supabase, {
-        groupIds: normalized.target_groups,
+        groupIds: payload.target_groups,
         type: 'new_quiz',
-        content: `New quiz available: "${normalized.title || 'Untitled quiz'}"`,
+        content: `New quiz available: "${payload.title || 'Untitled quiz'}"`,
         postId: quizId,
         origin: 'quiz',
         senderId: profile?.id
       });
+    } catch (notifyError) {
+      console.warn('Quiz published, but notifying students failed:', notifyError);
     }
   }
 
@@ -469,7 +547,7 @@ function renderBuilderView(container, profile, onSectionChange) {
               </label>
               <label class="field-group">
                 <span>Time limit (mins)</span>
-                <input class="quiz-input" type="number" min="5" value="${state.time_limit || 30}" data-action="quiz-time-limit">
+                <input class="quiz-input" type="number" min="1" value="${state.time_limit || 30}" data-action="quiz-time-limit">
               </label>
               <label class="field-group">
                 <span>Open date</span>
@@ -497,7 +575,6 @@ function renderBuilderView(container, profile, onSectionChange) {
                 <span>Visibility</span>
                 <select class="quiz-input" data-action="quiz-visibility">
                   <option value="institution" ${state.visibility === 'institution' ? 'selected' : ''}>Institution</option>
-                  <option value="department" ${state.visibility === 'department' ? 'selected' : ''}>Department</option>
                   <option value="group" ${state.visibility === 'group' ? 'selected' : ''}>Selected groups</option>
                 </select>
               </label>
@@ -506,6 +583,8 @@ function renderBuilderView(container, profile, onSectionChange) {
                 <select class="quiz-input" data-action="quiz-status">
                   <option value="draft" ${state.status === 'draft' ? 'selected' : ''}>Draft</option>
                   <option value="published" ${state.status === 'published' ? 'selected' : ''}>Published</option>
+                  ${state.status === 'closed' ? '<option value="closed" selected>Closed</option>' : ''}
+                  ${state.status === 'archived' ? '<option value="archived" selected>Archived</option>' : ''}
                 </select>
               </label>
             </div>
@@ -600,7 +679,7 @@ function renderBuilderView(container, profile, onSectionChange) {
                   <p>${escapeHtml(state.description || 'A polished preview will appear here as you build your assessment.')}</p>
                   <div class="preview-meta">
                     <span><i class="fa-solid fa-clock"></i> ${state.time_limit || 30} mins</span>
-                    <span><i class="fa-solid fa-users"></i> ${state.target_groups.length ? `${state.target_groups.length} group${state.target_groups.length > 1 ? 's' : ''}` : 'Open to your institution'}</span>
+                    <span><i class="fa-solid fa-users"></i> ${state.target_groups.length ? `${state.target_groups.length} group${state.target_groups.length > 1 ? 's' : ''}` : 'No groups selected yet'}</span>
                   </div>
                 </div>
                 <div class="preview-instructions">
@@ -700,6 +779,7 @@ function renderQuizzesList(container, section, profile, onSectionChange) {
               <option value="draft">Draft</option>
               <option value="published">Published</option>
               <option value="closed">Closed</option>
+              <option value="archived">Archived</option>
             </select>
           </label>
           <label class="field-group">
@@ -716,9 +796,22 @@ function renderQuizzesList(container, section, profile, onSectionChange) {
 }
 
 async function populateList(container, section, profile, onSectionChange) {
-  const quizzes = await loadQuizzes(profile, section === 'draft-quizzes' ? 'draft' : 'published');
+  listCache = await loadQuizzes(profile, section === 'draft-quizzes' ? 'draft' : 'published');
+  renderListItems(container, section, profile, onSectionChange);
+}
+
+function renderListItems(container, section, profile, onSectionChange) {
   const list = container.querySelector('[data-quiz-list]');
   if (!list) return;
+  const term = (container.querySelector('[data-action="quiz-search"]')?.value || '').trim().toLowerCase();
+  const statusFilter = container.querySelector('[data-action="quiz-status-filter"]')?.value || '';
+  const groupFilter = (container.querySelector('[data-action="quiz-group-filter"]')?.value || '').trim().toLowerCase();
+  const quizzes = listCache.filter((quiz) => {
+    if (statusFilter && quiz.status !== statusFilter) return false;
+    if (term && !`${quiz.title || ''} ${quiz.description || ''}`.toLowerCase().includes(term)) return false;
+    if (groupFilter && !(quiz.group_names || '').toLowerCase().includes(groupFilter)) return false;
+    return true;
+  });
 
   list.innerHTML = quizzes.length ? quizzes.map((quiz) => `
     <article class="quiz-card glass-card">
@@ -742,7 +835,7 @@ async function populateList(container, section, profile, onSectionChange) {
         <button class="secondary-btn small" data-action="view-quiz" data-id="${quiz.id}">View</button>
         <button class="secondary-btn small" data-action="edit-quiz" data-id="${quiz.id}">Edit</button>
         <button class="secondary-btn small" data-action="duplicate-quiz" data-id="${quiz.id}">Duplicate</button>
-        <button class="secondary-btn small" data-action="archive-quiz" data-id="${quiz.id}">Archive</button>
+        ${quiz.status === 'archived' ? '' : `<button class="secondary-btn small" data-action="archive-quiz" data-id="${quiz.id}">Archive</button>`}
         <button class="secondary-btn small danger" data-action="delete-quiz" data-id="${quiz.id}">Delete</button>
       </div>
     </article>
@@ -754,30 +847,64 @@ async function populateList(container, section, profile, onSectionChange) {
 function bindQuizCardEvents(container, section, profile, onSectionChange) {
   container.querySelectorAll('[data-quiz-list] [data-action]').forEach((element) => {
     const action = element.getAttribute('data-action');
-    if (action === 'view-quiz') {
-      element.addEventListener('click', () => {
-        showLecturerNotice('Preview not here yet', 'Quiz preview is available from the builder workflow (open it to edit, then use the Preview step).', 'info');
-      });
-    }
-    if (action === 'edit-quiz') {
+    if (action === 'view-quiz' || action === 'edit-quiz') {
       element.addEventListener('click', () => {
         currentDraftId = element.dataset.id;
+        openForEdit = true;
         onSectionChange('quiz-builder');
       });
     }
     if (action === 'duplicate-quiz') {
       element.addEventListener('click', async () => {
+        if (element.disabled) return;
+        element.disabled = true;
         try {
+          if (!(await canAccess('lecturer_quiz_builder'))) {
+            throw new Error('Your PeerLoom Lecturer Access is inactive. Reactivate it to create or edit quizzes.');
+          }
           const quizId = element.dataset.id;
-          const { data, error } = await supabase.from('quizzes').select('*').eq('id', quizId).single();
+          const { data, error } = await supabase.from('quizzes').select('*, quiz_questions(*)').eq('id', quizId).single();
           if (error) throw error;
-          const { data: insertedData, error: insertError } = await supabase.from('quizzes').insert({ ...data, id: undefined, title: `${data.title} copy`, status: 'draft', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), published_at: null }).select('id').single();
+          const { data: insertedData, error: insertError } = await supabase.from('quizzes').insert({
+            title: `${data.title || 'Untitled quiz'} copy`,
+            description: data.description,
+            instructions: data.instructions,
+            quiz_type: data.quiz_type,
+            time_limit: data.time_limit,
+            open_date: data.open_date,
+            close_date: data.close_date,
+            attempts_allowed: data.attempts_allowed,
+            allow_review: data.allow_review,
+            visibility: data.visibility,
+            institution: data.institution,
+            creator_id: profile.id,
+            status: 'draft',
+            is_deleted: false
+          }).select('id').single();
           if (insertError) throw insertError;
+          // The copy needs its own questions too, otherwise it opens empty.
+          const rows = [...(data.quiz_questions || [])]
+            .sort((x, y) => (x.question_order || 0) - (y.question_order || 0))
+            .map((q) => ({
+              question_type: q.question_type, prompt: q.prompt, points: q.points, required: q.required,
+              explanation: q.explanation, character_limit: q.character_limit, options: q.options,
+              correct_option: q.correct_option, shuffle_options: q.shuffle_options
+            }));
+          if (rows.length) {
+            const { error: copyError } = await supabase.rpc('save_quiz_questions', { p_quiz_id: insertedData.id, p_questions: rows });
+            if (copyError) {
+              // Don't leave an empty half-copy behind.
+              await supabase.rpc('delete_quiz_cascade', { p_quiz_id: insertedData.id }).catch(() => {});
+              throw copyError;
+            }
+          }
           currentDraftId = insertedData.id;
+          openForEdit = true;
           onSectionChange('quiz-builder');
         } catch (error) {
           console.error(error);
-          showLecturerNotice('Could not duplicate', 'Something went wrong duplicating this quiz. Please try again.', 'error');
+          element.disabled = false;
+          showLecturerNotice('Could not duplicate', error?.message || 'Something went wrong duplicating this quiz. Please try again.', 'error');
         }
       });
     }
@@ -785,16 +912,16 @@ function bindQuizCardEvents(container, section, profile, onSectionChange) {
       element.addEventListener('click', async () => {
         const confirmed = await showLecturerConfirm(
           'Archive this quiz?',
-          'Students will no longer see it, but you can still view its results later.',
+          'Students will no longer see it. It stays in your Published list with an Archived label.',
           { confirmText: 'Archive', danger: true }
         );
         if (!confirmed) return;
         try {
-          await supabase.from('quizzes').update({ status: 'archived', updated_at: new Date().toISOString() }).eq('id', element.dataset.id);
+          await setQuizStatus(element.dataset.id, 'archived');
           populateList(container, section, profile, onSectionChange);
         } catch (error) {
           console.error(error);
-          showLecturerNotice('Could not archive', 'Something went wrong archiving this quiz. Please try again.', 'error');
+          showLecturerNotice('Could not archive', error?.message || 'Something went wrong archiving this quiz. Please try again.', 'error');
         }
       });
     }
@@ -802,12 +929,13 @@ function bindQuizCardEvents(container, section, profile, onSectionChange) {
       element.addEventListener('click', async () => {
         const confirmed = await showLecturerConfirm(
           'Delete this quiz?',
-          'This removes it permanently, including its questions. This cannot be undone.',
+          'This removes it permanently, including its questions and any student attempts and scores. This cannot be undone.',
           { confirmText: 'Delete', danger: true }
         );
         if (!confirmed) return;
         try {
           await deleteQuiz(element.dataset.id);
+          if (String(currentDraftId) === String(element.dataset.id)) resetQuizSession();
           populateList(container, section, profile, onSectionChange);
         } catch (error) {
           console.error(error);
@@ -849,9 +977,10 @@ function bindBuilderEvents(container, profile, onSectionChange) {
     const action = element.getAttribute('data-action');
     if (action === 'save-draft') {
       element.addEventListener('click', async () => {
+        if (element.disabled) return;
+        element.disabled = true;
         try {
-          const payload = { ...quizState, status: 'draft' };
-          await saveQuiz(payload, profile, false);
+          await saveQuiz(quizState, profile, false);
           element.innerHTML = '<i class="fa-solid fa-check"></i> Saved';
           setTimeout(() => {
             if (element) element.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> Save draft';
@@ -859,28 +988,38 @@ function bindBuilderEvents(container, profile, onSectionChange) {
         } catch (error) {
           console.error('Draft save failed:', error);
           const detail = error?.message ? ` (${error.message})` : '';
-          showLecturerNotice('Draft not saved', `Could not save your quiz draft right now${detail}. Please try again.`, 'error');
+          showLecturerNotice('Draft not saved', error?.__plValidation ? error.message : `Could not save your quiz draft right now${detail}. Please try again.`, 'error');
+        } finally {
+          element.disabled = false;
         }
       });
     }
 
     if (action === 'update-draft') {
       element.addEventListener('click', async () => {
+        if (element.disabled) return;
+        element.disabled = true;
         try {
           await saveQuiz(quizState, profile, false);
           showLecturerNotice('Draft updated', 'Your changes have been saved.', 'success');
+          renderBuilderView(container, profile, onSectionChange);
         } catch (error) {
           console.error(error);
-          showLecturerNotice('Update failed', 'Could not update the draft. Please try again.', 'error');
+          showLecturerNotice('Update failed', error?.message || 'Could not update the draft. Please try again.', 'error');
+        } finally {
+          element.disabled = false;
         }
       });
     }
 
     if (action === 'publish-quiz') {
       element.addEventListener('click', async () => {
+        if (element.disabled) return;
+        element.disabled = true;
         try {
           await saveQuiz({ ...quizState, status: 'published' }, profile, true);
           showLecturerNotice('Quiz published', 'Students in the target groups can now see this quiz.', 'success');
+          renderBuilderView(container, profile, onSectionChange);
         } catch (error) {
           console.error(error);
           const isPermissionError = error?.message?.toLowerCase().includes('row-level security');
@@ -891,41 +1030,54 @@ function bindBuilderEvents(container, profile, onSectionChange) {
               : (error?.message || 'Something went wrong publishing this quiz. Please try again.'),
             'error'
           );
+        } finally {
+          element.disabled = false;
         }
       });
     }
 
     if (action === 'archive-quiz') {
       element.addEventListener('click', async () => {
-        if (!currentDraftId) return;
+        if (!currentDraftId) {
+          showLecturerNotice('Save the quiz first', 'This quiz has not been saved yet, so there is nothing to archive.', 'info');
+          return;
+        }
         const confirmed = await showLecturerConfirm(
           'Archive this quiz?',
-          'Students will no longer see it, but you can still view its results later.',
+          'Students will no longer see it. It stays in your Published list with an Archived label.',
           { confirmText: 'Archive', danger: true }
         );
         if (!confirmed) return;
         try {
-          await supabase.from('quizzes').update({ status: 'archived', updated_at: new Date().toISOString() }).eq('id', currentDraftId);
+          await setQuizStatus(currentDraftId, 'archived');
           showLecturerNotice('Quiz archived', 'It has been moved out of your active quizzes.', 'success');
+          resetQuizSession();
+          onSectionChange('published-quizzes');
         } catch (error) {
           console.error(error);
-          showLecturerNotice('Could not archive', 'Something went wrong archiving this quiz. Please try again.', 'error');
+          showLecturerNotice('Could not archive', error?.message || 'Something went wrong archiving this quiz. Please try again.', 'error');
         }
       });
     }
 
     if (action === 'delete-quiz') {
       element.addEventListener('click', async () => {
-        if (!currentDraftId) return;
+        if (!currentDraftId) {
+          showLecturerNotice('Nothing to delete', 'This quiz has not been saved yet. Open another section to discard it.', 'info');
+          return;
+        }
         const confirmed = await showLecturerConfirm(
           'Delete this quiz?',
-          'This removes it permanently, including its questions. This cannot be undone.',
+          'This removes it permanently, including its questions and any student attempts and scores. This cannot be undone.',
           { confirmText: 'Delete', danger: true }
         );
         if (!confirmed) return;
         try {
+          const wasPublished = loadedStatus === 'published';
           await deleteQuiz(currentDraftId);
           showLecturerNotice('Quiz deleted', 'It has been permanently removed.', 'success');
+          resetQuizSession();
+          onSectionChange(wasPublished ? 'published-quizzes' : 'draft-quizzes');
         } catch (error) {
           console.error(error);
           showLecturerNotice('Could not delete', 'Something went wrong deleting this quiz. Please try again.', 'error');
@@ -1032,7 +1184,9 @@ function bindBuilderEvents(container, profile, onSectionChange) {
         const index = Number(event.target.dataset.index);
         const questions = [...quizState.questions];
         const nextType = event.target.value;
-        questions[index] = { ...questions[index], type: nextType, points: nextType === 'mcq' ? 1 : (questions[index].points === 1 ? 10 : questions[index].points), options: nextType === 'mcq' ? questions[index].options || [] : [], character_limit: nextType === 'mcq' ? questions[index].character_limit : 200 };
+        const keptOptions = questions[index].options || [];
+        const nextOptions = nextType !== 'mcq' ? [] : (keptOptions.length >= 2 ? keptOptions : createEmptyQuestion('mcq').options);
+        questions[index] = { ...questions[index], type: nextType, points: nextType === 'mcq' ? 1 : (questions[index].points === 1 ? 10 : questions[index].points), options: nextOptions, correct_option: nextType === 'mcq' ? Math.min(Number(questions[index].correct_option) || 0, nextOptions.length - 1) : 0, character_limit: nextType === 'mcq' ? questions[index].character_limit : 200 };
         setState({ questions });
       });
     }
@@ -1055,7 +1209,7 @@ function bindBuilderEvents(container, profile, onSectionChange) {
       element.addEventListener('input', (event) => {
         const index = Number(event.target.dataset.index);
         const questions = [...quizState.questions];
-        questions[index] = { ...questions[index], points: Number(event.target.value || 10) };
+        questions[index] = { ...questions[index], points: Number(event.target.value) > 0 ? Number(event.target.value) : 1 };
         mutateState({ questions });
       });
     }
@@ -1125,7 +1279,11 @@ function bindBuilderEvents(container, profile, onSectionChange) {
         const optionIndex = Number(element.dataset.optionIndex);
         const questions = [...quizState.questions];
         const current = questions[index];
+        // Keep the answer key pointing at the same option after one is removed.
+        const oldCorrect = Number(current.correct_option) || 0;
         current.options = (current.options || []).filter((_, itemIndex) => itemIndex !== optionIndex);
+        if (optionIndex < oldCorrect) current.correct_option = oldCorrect - 1;
+        else if (optionIndex === oldCorrect) current.correct_option = 0;
         questions[index] = current;
         setState({ questions });
       });
@@ -1186,8 +1344,13 @@ function bindBuilderEvents(container, profile, onSectionChange) {
       const questions = [...quizState.questions];
       const current = questions[index];
       const reordered = [...(current.options || [])];
+      const order = reordered.map((_, i) => i);
       const [moved] = reordered.splice(fromOptionIndex, 1);
       reordered.splice(toOptionIndex, 0, moved);
+      // Dragging options must carry the answer key with them.
+      const [movedIdx] = order.splice(fromOptionIndex, 1);
+      order.splice(toOptionIndex, 0, movedIdx);
+      current.correct_option = Math.max(0, order.indexOf(Number(current.correct_option) || 0));
       current.options = reordered;
       questions[index] = current;
       setState({ questions });
@@ -1199,7 +1362,17 @@ function bindListEvents(container, section, profile, onSectionChange) {
   container.querySelectorAll('[data-action]').forEach((element) => {
     const action = element.getAttribute('data-action');
     if (action === 'open-builder') {
-      element.addEventListener('click', () => onSectionChange('quiz-builder'));
+      element.addEventListener('click', () => {
+        // "Create quiz" always starts blank; it used to reopen the last quiz.
+        resetQuizSession();
+        onSectionChange('quiz-builder');
+      });
+    }
+    if (action === 'quiz-search' || action === 'quiz-group-filter') {
+      element.addEventListener('input', () => renderListItems(container, section, profile, onSectionChange));
+    }
+    if (action === 'quiz-status-filter') {
+      element.addEventListener('change', () => renderListItems(container, section, profile, onSectionChange));
     }
     if (action === 'open-drafts') {
       element.addEventListener('click', () => onSectionChange('draft-quizzes'));
@@ -1227,6 +1400,14 @@ async function renderQuizExperience(container, section, profile, onSectionChange
     renderEmptyState(container);
     return;
   }
+  // Coming from another dashboard section (or the quiz lists) opens a fresh
+  // quiz unless Edit/Duplicate asked for a specific one. A re-render while the
+  // builder is already on screen (e.g. a language change) keeps unsaved work.
+  const builderAlreadyShown = !!container.querySelector('.quiz-floating-actions');
+  if (section === 'quiz-builder' && !builderAlreadyShown && !openForEdit) resetQuizSession();
+  const keepUnsaved = builderAlreadyShown && quizState && quizState.__loadedFor === currentDraftId && !!currentDraftId;
+  openForEdit = false;
+
   lastLoadedProfile = profile;
   const state = ensureState(profile);
   const groupsResult = await loadGroups(profile);
@@ -1235,9 +1416,18 @@ async function renderQuizExperience(container, section, profile, onSectionChange
   quizState = { ...state, groups: state.groups, groupsLoadFailed: state.groupsLoadFailed };
 
   if (section === 'quiz-builder') {
-    if (currentDraftId) {
-      await loadQuizDraft(currentDraftId, profile);
-      quizState = { ...quizState, groups: state.groups, groupsLoadFailed: state.groupsLoadFailed };
+    if (currentDraftId && !keepUnsaved) {
+      const groups = state.groups;
+      const failed = state.groupsLoadFailed;
+      const loaded = await loadQuizDraft(currentDraftId, profile);
+      if (!loaded) {
+        // The quiz was deleted or can't be read: start blank rather than
+        // leaving the builder pointed at something that no longer exists.
+        resetQuizSession();
+        quizState = { ...ensureState(profile) };
+        showLecturerNotice('Quiz not found', 'That quiz could not be opened. It may have been deleted. Starting a new one.', 'info');
+      }
+      quizState = { ...quizState, groups, groupsLoadFailed: failed };
     }
     renderBuilderView(container, profile, onSectionChange);
     return;
