@@ -71,6 +71,33 @@
     }).observe(document.body, { childList: true, subtree: true });
   }
 
+  // 3. Every sign-out button on the site shows the same sign-out animation.
+  //    The click is caught here (before the page's own handler runs), and the real
+  //    work + animation live in logout-hook.js, loaded only when someone signs out.
+  //    If that file cannot load, the page's original logout code runs as before.
+  var hookUrl = null;
+  try { hookUrl = new URL('logout-hook.js', document.currentScript && document.currentScript.src || location.href).href; } catch (e) { /* ignore */ }
+  var LOGOUT_SEL = '#logout, #logoutMobile, #confirmLogout, [data-logout], a[href$="logout.html"]';
+  document.addEventListener('click', function (e) {
+    if (!hookUrl || !e.target || !e.target.closest) return;
+    var el = e.target.closest(LOGOUT_SEL);
+    if (!el || el.__plBypass) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var fromModal = el.id === 'confirmLogout';
+    var modal = document.getElementById('logoutModal');
+    if (modal) modal.style.display = 'none';
+    import(hookUrl).then(function (m) {
+      return m.runLogout({ redirect: fromModal ? 'login.html' : 'index.html?message=logout_success' });
+    }).catch(function (err) {
+      if (err && err.__plSignOutFailed) { alert('Could not sign out. Please check your connection and try again.'); return; }
+      // The hook could not load at all: fall back to the page's original behaviour.
+      console.warn('Sign-out animation unavailable, using the normal sign-out:', err);
+      el.__plBypass = true;
+      el.click();
+    });
+  }, true);
+
   if (document.body) start();
   else document.addEventListener('DOMContentLoaded', start);
 })();
