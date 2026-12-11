@@ -1,32 +1,24 @@
 import { supabase } from './supabaseClient.js';
 import { showLecturerNotice } from './lecturer-notify.js';
+import { PASS_MARK, buildBins, buildBands, summarize, buildInsights, bandFor, fmtPct, round1, exportReport } from './lecturer-reports.js';
 
 let state = {
   profile: null,
   quizzes: [],
   selectedQuizId: 'all',
   attempts: [],
-  questions: []
+  answers: [],
+  groupIdsByQuiz: {},
+  memberCountByGroup: {}
 };
 
-let activeContainer = null;
+let exporting = false;
+let loadToken = 0;
 
 function escapeHtml(value = '') {
   return String(value)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-function pct(part, whole) {
-  if (!whole) return 0;
-  return Math.round((part / whole) * 100);
-}
-
-function median(nums) {
-  if (!nums.length) return null;
-  const sorted = [...nums].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 /* ============================================================
@@ -49,32 +41,27 @@ async function loadData(profile) {
 
   if (!quizIds.length) {
     state.attempts = [];
-    state.questions = [];
+    state.answers = [];
+    state.groupIdsByQuiz = {};
+    state.memberCountByGroup = {};
     return;
   }
 
   const { data: attempts, error: attemptsError } = await supabase
     .from('quiz_attempts')
-    .select('id, quiz_id, group_id, status, score, max_score, submitted_at, full_name')
+    .select('id, quiz_id, student_id, group_id, attempt_number, status, score, max_score, submitted_at, full_name, index_number, level')
     .in('quiz_id', quizIds)
     .in('status', ['submitted', 'graded']);
   if (attemptsError) console.error('Failed to load attempts for results:', attemptsError);
 
-  const { data: questions, error: questionsError } = await supabase
-    .from('quiz_questions')
-    .select('id, quiz_id, question_order, prompt, points, question_type')
-    .in('quiz_id', quizIds);
-  if (questionsError) console.error('Failed to load questions for results:', questionsError);
-  state.questions = questions || [];
-
-  // Question difficulty needs per-answer scoring
+  // Only used to spot ghost attempts (no real answers behind them)
   const rawAttempts = attempts || [];
   const attemptIds = rawAttempts.map((a) => a.id);
   let answers = [];
   if (attemptIds.length) {
     const { data } = await supabase
       .from('quiz_answers')
-      .select('attempt_id, question_id, points_awarded, is_correct')
+      .select('attempt_id')
       .in('attempt_id', attemptIds);
     answers = data || [];
   }
@@ -109,513 +96,274 @@ async function loadData(profile) {
 }
 
 /* ============================================================
-   Computed stats
+   Analytics
    ============================================================ */
 
-function computeStats() {
-  const graded = state.attempts.filter((a) => a.status === 'graded' && a.score != null && a.max_score);
-  const percentages = graded.map((a) => (Number(a.score) / Number(a.max_score)) * 100);
+const quizTitle = (id) => state.quizzes.find((q) => q.id === id)?.title || 'Untitled quiz';
+const attemptPct = (a) => (Number(a.score) / Number(a.max_score)) * 100;
+const isGraded = (a) => a.status === 'graded' && a.score != null && Number(a.max_score) > 0;
 
-  const average = percentages.length ? percentages.reduce((s, v) => s + v, 0) / percentages.length : null;
-  const highest = percentages.length ? Math.max(...percentages) : null;
-  const lowest = percentages.length ? Math.min(...percentages) : null;
-  const med = median(percentages);
-  const passRate = percentages.length ? pct(percentages.filter((p) => p >= 50).length, percentages.length) : null;
+// One row per student per quiz: their best graded attempt.
+function bestAttempts(graded) {
+  const best = new Map();
+  graded.forEach((a) => {
+    const key = `${a.quiz_id}:${a.student_id || a.full_name || a.id}`;
+    const cur = best.get(key);
+    if (!cur || attemptPct(a) > attemptPct(cur)) best.set(key, a);
+  });
+  return [...best.values()];
+}
 
-  const totalAssigned = new Set();
+function toRow(a) {
+  const quiz = state.quizzes.find((q) => q.id === a.quiz_id);
+  const graded = isGraded(a);
+  return {
+    student: a.full_name || 'Unnamed student',
+    index: a.index_number || '',
+    level: a.level || '',
+    quiz: quiz?.title || 'Untitled quiz',
+    attempt: a.attempt_number,
+    status: graded ? 'graded' : 'awaiting',
+    score: graded ? Number(a.score) : null,
+    max: graded ? Number(a.max_score) : null,
+    pct: graded ? attemptPct(a) : null,
+    submitted: a.submitted_at,
+    late: !!(a.submitted_at && quiz?.close_date && new Date(a.submitted_at) > new Date(quiz.close_date))
+  };
+}
+
+function computeAnalytics() {
+  const graded = state.attempts.filter(isGraded);
+  const percentages = graded.map(attemptPct);
+  const stats = summarize(percentages);
+  const bins = buildBins(percentages);
+  const bands = buildBands(percentages);
+  const awaiting = state.attempts.length - graded.length;
+
+  // Completion: distinct students who submitted / students in the linked groups
+  let assigned = 0;
   state.quizzes.forEach((q) => {
     if (state.selectedQuizId !== 'all' && q.id !== state.selectedQuizId) return;
-    (state.groupIdsByQuiz[q.id] || []).forEach((gid) => {
-      for (let i = 0; i < (state.memberCountByGroup[gid] || 0); i++) totalAssigned.add(`${q.id}:${gid}:${i}`);
-    });
+    (state.groupIdsByQuiz[q.id] || []).forEach((gid) => { assigned += state.memberCountByGroup[gid] || 0; });
   });
-  const completionRate = totalAssigned.size ? pct(state.attempts.length, totalAssigned.size) : null;
+  const submitters = new Set(state.attempts.map((a) => `${a.quiz_id}:${a.student_id || a.full_name || a.id}`));
+  const completionRate = assigned ? Math.min(100, (submitters.size / assigned) * 100) : null;
 
-  const lateCount = state.attempts.filter((a) => {
-    const quiz = state.quizzes.find((q) => q.id === a.quiz_id);
-    return a.submitted_at && quiz?.close_date && new Date(a.submitted_at) > new Date(quiz.close_date);
-  }).length;
+  const rows = state.attempts.map(toRow).sort((x, y) => (y.pct ?? -1) - (x.pct ?? -1));
+  const lateCount = rows.filter((r) => r.late).length;
 
-  const distributionBuckets = [
-    { label: '0–49%', min: 0, max: 49 },
-    { label: '50–59%', min: 50, max: 59 },
-    { label: '60–69%', min: 60, max: 69 },
-    { label: '70–79%', min: 70, max: 79 },
-    { label: '80–89%', min: 80, max: 89 },
-    { label: '90–100%', min: 90, max: 100 }
-  ].map((bucket) => ({
-    ...bucket,
-    count: percentages.filter((p) => p >= bucket.min && p <= bucket.max).length
-  }));
+  const best = bestAttempts(graded).map(toRow);
+  const top = [...best].sort((x, y) => y.pct - x.pct).slice(0, 5);
+  const support = best.filter((r) => r.pct < PASS_MARK).sort((x, y) => x.pct - y.pct).slice(0, 8);
 
-  const answersByQuestion = {};
-  (state.answers || []).forEach((a) => {
-    if (!answersByQuestion[a.question_id]) answersByQuestion[a.question_id] = [];
-    answersByQuestion[a.question_id].push(a);
-  });
-
-  const questionDifficulty = state.questions
-    .slice()
-    .sort((a, b) => a.question_order - b.question_order)
+  const quizSummary = state.quizzes
     .map((q) => {
-      const relevant = (answersByQuestion[q.id] || []).filter((a) => a.points_awarded != null);
-      const avgPct = relevant.length
-        ? relevant.reduce((sum, a) => sum + (Number(a.points_awarded) / (Number(q.points) || 1)) * 100, 0) / relevant.length
-        : null;
-      return { ...q, avgPct, responseCount: relevant.length };
-    });
+      const ps = graded.filter((a) => a.quiz_id === q.id).map(attemptPct);
+      const s = summarize(ps);
+      return { id: q.id, title: q.title || 'Untitled quiz', count: s.count, mean: s.mean, passRate: s.passRate };
+    })
+    .filter((q) => q.count > 0)
+    .sort((x, y) => y.mean - x.mean);
 
-  return { average, highest, lowest, med, passRate, completionRate, lateCount, distributionBuckets, questionDifficulty, gradedCount: graded.length };
+  const insights = buildInsights({ summary: stats, bins, awaiting, lateCount, completionRate, totalAssigned: assigned });
+  return { stats, bins, bands, awaiting, completionRate, totalAssigned: assigned, rows, lateCount, top, support, quizSummary, insights };
 }
 
 /* ============================================================
    Rendering
    ============================================================ */
 
-function fmtPct(value) {
-  return value == null ? '—' : `${Math.round(value)}%`;
-}
-
-function renderDistributionChart(buckets) {
-  const max = Math.max(1, ...buckets.map((b) => b.count));
+function renderHistogram(an) {
+  const { bins, stats } = an;
+  const max = Math.max(1, ...bins.map((b) => b.count));
+  const mean = Math.max(0, Math.min(100, stats.mean));
   return `
-    <div class="distribution-chart">
-      ${buckets.map((b) => `
-        <div class="distribution-bar-wrap">
-          <div class="distribution-bar" style="height: ${Math.round((b.count / max) * 100)}%;" title="${b.count} student${b.count === 1 ? '' : 's'}"></div>
-          <span class="distribution-count">${b.count}</span>
-          <span class="distribution-label">${b.label}</span>
+    <div class="rs-hist" role="img" aria-label="Score distribution in ten-point ranges. Average ${fmtPct(stats.mean)}.">
+      <div class="rs-hist-plot">
+        <div class="rs-hist-bars">
+          ${bins.map((b) => `
+            <div class="rs-hist-col" tabindex="0" aria-label="${b.label} percent: ${b.count} ${b.count === 1 ? 'student' : 'students'}">
+              <span class="rs-hist-count">${b.count || ''}</span>
+              <span class="rs-hist-bar" style="height:${(b.count / max) * 100}%;background:${b.band.color}"></span>
+              <span class="rs-hist-tip"><strong>${b.label}%</strong>${b.count} ${b.count === 1 ? 'student' : 'students'} · ${fmtPct(b.share)}</span>
+            </div>`).join('')}
         </div>
-      `).join('')}
-    </div>
-  `;
-}
-
-function renderQuestionDifficulty(questions) {
-  if (!questions.length) {
-    return `<p class="empty-inline">No questions to analyze yet.</p>`;
-  }
-  return `
-    <div class="difficulty-list">
-      ${questions.map((q, i) => {
-        const difficultyClass = q.avgPct == null ? '' : q.avgPct >= 75 ? 'easy' : q.avgPct >= 50 ? 'medium' : 'hard';
-        return `
-          <div class="difficulty-row">
-            <div class="difficulty-question">
-              <strong>Q${i + 1}.</strong> ${escapeHtml((q.prompt || '').slice(0, 90))}${(q.prompt || '').length > 90 ? '…' : ''}
-            </div>
-            <div class="difficulty-bar-track">
-              <div class="difficulty-bar-fill ${difficultyClass}" style="width: ${q.avgPct ?? 0}%;"></div>
-            </div>
-            <div class="difficulty-value">${fmtPct(q.avgPct)}</div>
-          </div>
-        `;
-      }).join('')}
-    </div>
-  `;
-}
-
-function renderShell(stats) {
-  return `
-    <section class="hero-card">
-      <div>
-        <div class="hero-badge"><i class="fa-solid fa-chart-line"></i> Results</div>
-        <h3>Performance analytics</h3>
-        <p>See how your students are doing at a glance, then dig into question-level difficulty.</p>
+        <div class="rs-hist-pass" style="left:${PASS_MARK}%"><span>Pass ${PASS_MARK}%</span></div>
+        <div class="rs-hist-avg${mean > 80 ? ' flip' : ''}" style="left:${mean}%"><span>Avg ${fmtPct(stats.mean)}</span></div>
       </div>
-      <div class="glass-card">
-        <h4>Export</h4>
-        <div class="stacked-actions">
-          <button class="secondary-btn" id="exportCsvBtn"><i class="fa-solid fa-file-csv"></i> Export CSV</button>
-          <button class="secondary-btn" id="exportExcelBtn"><i class="fa-solid fa-file-excel"></i> Export Excel</button>
-          <button class="secondary-btn" id="exportPdfBtn"><i class="fa-solid fa-file-pdf"></i> Export PDF</button>
+      <div class="rs-hist-axis">${bins.map((b) => `<span>${b.label}</span>`).join('')}</div>
+    </div>`;
+}
+
+function renderBandBar(an) {
+  const total = an.stats.count || 1;
+  return `
+    <div class="rs-bandbar" role="img" aria-label="Performance bands">
+      ${an.bands.filter((b) => b.count).map((b) => `<span style="width:${(b.count / total) * 100}%;background:${b.color}" title="${b.label}: ${b.count}"></span>`).join('')}
+    </div>
+    <div class="rs-legend">
+      ${an.bands.map((b) => `<div class="rs-legend-item"><i style="background:${b.color}"></i><div><strong>${b.count}</strong> <small>${fmtPct(b.share)}</small><em>${b.label} · ${b.range}</em></div></div>`).join('')}
+    </div>`;
+}
+
+function renderPeople(list, empty, tone) {
+  if (!list.length) return `<p class="empty-inline">${empty}</p>`;
+  return `<ol class="rs-people">
+    ${list.map((r, i) => `
+      <li>
+        <span class="rs-rank ${tone}">${i + 1}</span>
+        <div class="rs-person"><strong>${escapeHtml(r.student)}</strong><small>${escapeHtml(r.quiz)}${r.index ? ' · ' + escapeHtml(r.index) : ''}</small></div>
+        <span class="rs-pill" style="--c:${bandFor(r.pct).color}">${fmtPct(r.pct)}</span>
+      </li>`).join('')}
+  </ol>`;
+}
+
+function renderQuizCompare(an) {
+  if (state.selectedQuizId !== 'all' || an.quizSummary.length < 2) return '';
+  return `
+    <section class="glass-card rs-card">
+      <div class="rs-card-head"><h4>Quiz comparison</h4><span class="rs-muted">Average score per quiz</span></div>
+      <div class="rs-compare">
+        ${an.quizSummary.map((q) => `
+          <div class="rs-compare-row">
+            <span class="rs-compare-name" title="${escapeHtml(q.title)}">${escapeHtml(q.title)}</span>
+            <div class="rs-compare-track"><span style="width:${Math.min(100, q.mean)}%;background:${bandFor(q.mean).color}"></span></div>
+            <strong>${fmtPct(q.mean)}</strong>
+            <small>${q.count} graded</small>
+          </div>`).join('')}
+      </div>
+    </section>`;
+}
+
+function renderShell(an) {
+  const s = an.stats;
+  const has = s.count > 0;
+  const kpi = (value, label, hint) => `<div class="rs-kpi"><p class="rs-kpi-value">${value}</p><p class="rs-kpi-label">${label}</p>${hint ? `<p class="rs-kpi-hint">${hint}</p>` : ''}</div>`;
+  return `
+    <div class="rs">
+      <header class="rs-head">
+        <div>
+          <span class="rs-eyebrow"><i class="fa-solid fa-chart-line"></i> Results</span>
+          <h3>Performance analytics</h3>
+          <p>How your students are doing, and the report to prove it.</p>
         </div>
-      </div>
-    </section>
+        <div class="rs-head-actions">
+          <label class="rs-select">
+            <span class="sr-only">Quiz</span>
+            <select id="resultsQuizSelect" aria-label="Quiz">
+              <option value="all" ${state.selectedQuizId === 'all' ? 'selected' : ''}>All quizzes</option>
+              ${state.quizzes.map((q) => `<option value="${q.id}" ${state.selectedQuizId === q.id ? 'selected' : ''}>${escapeHtml(q.title || 'Untitled quiz')}</option>`).join('')}
+            </select>
+          </label>
+          <button type="button" class="rs-report-btn" id="openReportBtn"><i class="fa-solid fa-file-export"></i> Generate report</button>
+        </div>
+      </header>
 
-    <section class="glass-card">
-      <div class="field-group flex">
-        <span>Quiz</span>
-        <select class="quiz-input compact" id="resultsQuizSelect">
-          <option value="all" ${state.selectedQuizId === 'all' ? 'selected' : ''}>All quizzes</option>
-          ${state.quizzes.map((q) => `<option value="${q.id}" ${state.selectedQuizId === q.id ? 'selected' : ''}>${escapeHtml(q.title || 'Untitled quiz')}</option>`).join('')}
-        </select>
-      </div>
-
-      <div class="stats-grid results-stats-grid">
-        <div class="stat-card"><p class="value">${fmtPct(stats.average)}</p><p class="label">Average score</p></div>
-        <div class="stat-card"><p class="value">${fmtPct(stats.highest)}</p><p class="label">Highest</p></div>
-        <div class="stat-card"><p class="value">${fmtPct(stats.lowest)}</p><p class="label">Lowest</p></div>
-        <div class="stat-card"><p class="value">${fmtPct(stats.med)}</p><p class="label">Median</p></div>
-        <div class="stat-card"><p class="value">${fmtPct(stats.passRate)}</p><p class="label">Pass rate</p></div>
-        <div class="stat-card"><p class="value">${stats.completionRate != null ? stats.completionRate + '%' : '—'}</p><p class="label">Completion rate</p></div>
-        <div class="stat-card"><p class="value">${stats.lateCount}</p><p class="label">Late submissions</p></div>
-        <div class="stat-card"><p class="value">${stats.gradedCount}</p><p class="label">Graded attempts</p></div>
-      </div>
-    </section>
-
-    <div class="grid-2">
-      <section class="glass-card">
-        <h4>Score distribution</h4>
-        ${stats.gradedCount ? renderDistributionChart(stats.distributionBuckets) : '<p class="empty-inline">No graded attempts yet — publish some grades to see the distribution.</p>'}
+      <section class="rs-kpis">
+        ${kpi(fmtPct(s.mean), 'Average score', has ? `Median ${fmtPct(s.median)}` : '')}
+        ${kpi(fmtPct(s.passRate), 'Pass rate', has ? `${s.passCount} of ${s.count} at ${PASS_MARK}%+` : '')}
+        ${kpi(has ? `${fmtPct(s.max)}` : '—', 'Highest', has ? `Lowest ${fmtPct(s.min)}` : '')}
+        ${kpi(an.completionRate == null ? '—' : fmtPct(an.completionRate), 'Completion', an.totalAssigned ? `of ${an.totalAssigned} assigned` : 'No groups linked')}
+        ${kpi(String(s.count), 'Graded attempts', an.awaiting ? `${an.awaiting} awaiting grading` : '')}
+        ${kpi(String(an.lateCount), 'Late submissions', '')}
       </section>
 
-      <section class="glass-card">
-        <h4>Question difficulty</h4>
-        ${renderQuestionDifficulty(stats.questionDifficulty)}
+      <section class="glass-card rs-card">
+        <div class="rs-card-head">
+          <h4>Score distribution</h4>
+          ${has && s.stdDev != null && s.count > 1 ? `<span class="rs-chip" title="Standard deviation: how spread out the scores are">Spread ±${round1(s.stdDev)} pts</span>` : ''}
+        </div>
+        ${has ? `
+          <p class="rs-insight">${escapeHtml(an.insights[2] || an.insights[0])}</p>
+          ${renderHistogram(an)}
+          <h5 class="rs-sub">Performance bands</h5>
+          ${renderBandBar(an)}
+        ` : '<p class="empty-inline">No graded attempts yet. Grade some submissions to see how scores are distributed.</p>'}
+        ${an.awaiting ? `<p class="rs-note"><i class="fa-regular fa-clock"></i> ${an.awaiting} ${an.awaiting === 1 ? 'submission is' : 'submissions are'} awaiting grading and not counted.</p>` : ''}
       </section>
+
+      <div class="grid-2">
+        <section class="glass-card rs-card">
+          <div class="rs-card-head"><h4>Top performers</h4><span class="rs-muted">Best attempt per student</span></div>
+          ${renderPeople(an.top, 'No graded attempts yet.', 'good')}
+        </section>
+        <section class="glass-card rs-card">
+          <div class="rs-card-head"><h4>Needs support</h4><span class="rs-muted">Below ${PASS_MARK}%</span></div>
+          ${renderPeople(an.support, has ? 'Everyone who has been graded is at or above the pass mark.' : 'No graded attempts yet.', 'warn')}
+        </section>
+      </div>
+
+      ${renderQuizCompare(an)}
     </div>
-  `;
+
+    <div class="rs-modal" id="reportModal" hidden>
+      <div class="rs-modal-backdrop" data-close></div>
+      <div class="rs-modal-card" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
+        <h4 id="reportTitle">Generate report</h4>
+        <p class="rs-muted">${escapeHtml(scopeLabel())} · ${an.rows.length} ${an.rows.length === 1 ? 'record' : 'records'}</p>
+        <div class="rs-formats">
+          <button type="button" class="rs-format" data-format="pdf"><i class="fa-solid fa-file-pdf"></i><strong>PDF report</strong><small>Branded summary with charts, rankings and full results</small></button>
+          <button type="button" class="rs-format" data-format="excel"><i class="fa-solid fa-file-excel"></i><strong>Excel workbook</strong><small>Summary, distribution, results and comparison sheets</small></button>
+          <button type="button" class="rs-format" data-format="csv"><i class="fa-solid fa-file-csv"></i><strong>CSV</strong><small>Raw results for your own analysis</small></button>
+        </div>
+        <button type="button" class="rs-modal-cancel" data-close>Cancel</button>
+      </div>
+    </div>`;
 }
 
-function wireShell(container, stats) {
+function scopeLabel() {
+  if (state.selectedQuizId === 'all') return `All quizzes (${state.quizzes.length})`;
+  return quizTitle(state.selectedQuizId);
+}
+
+/* ============================================================
+   Wiring
+   ============================================================ */
+
+function wireShell(container, an) {
   container.querySelector('#resultsQuizSelect')?.addEventListener('change', async (e) => {
     state.selectedQuizId = e.target.value;
     await refresh(container);
   });
 
-  container.querySelector('#exportCsvBtn')?.addEventListener('click', () => exportCsv());
-  container.querySelector('#exportExcelBtn')?.addEventListener('click', () => exportExcel());
-  container.querySelector('#exportPdfBtn')?.addEventListener('click', () => exportPdf(stats));
-}
-
-/* ============================================================
-   Exports
-   ============================================================ */
-
-function buildExportRows() {
-  return state.attempts.map((a) => {
-    const quiz = state.quizzes.find((q) => q.id === a.quiz_id);
-    return {
-      Student: a.full_name || 'Unnamed student',
-      Quiz: quiz?.title || 'Untitled quiz',
-      Status: a.status,
-      Score: a.score ?? '',
-      'Max Score': a.max_score ?? '',
-      'Submitted At': a.submitted_at || ''
-    };
-  });
-}
-
-function downloadBlob(content, filename, type) {
-  const blob = new Blob([content], { type });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
-
-function exportCsv() {
-  const rows = buildExportRows();
-  if (!rows.length) {
-    showLecturerNotice('Nothing to export', 'There are no submissions for this selection yet.', 'info');
-    return;
-  }
-  const headers = Object.keys(rows[0]);
-  const csvLines = [
-    headers.join(','),
-    ...rows.map((row) => headers.map((h) => `"${String(row[h]).replace(/"/g, '""')}"`).join(','))
-  ];
-  downloadBlob(csvLines.join('\n'), 'quiz-results.csv', 'text/csv');
-}
-
-let libraryLoadPromises = {};
-function loadScriptOnce(src, key) {
-  if (libraryLoadPromises[key]) return libraryLoadPromises[key];
-  libraryLoadPromises[key] = new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[data-lib="${key}"]`);
-    if (existing) { existing.addEventListener('load', resolve); return; }
-    const script = document.createElement('script');
-    script.src = src;
-    script.dataset.lib = key;
-    script.onload = resolve;
-    script.onerror = reject;
-    document.head.appendChild(script);
-  });
-  return libraryLoadPromises[key];
-}
-
-async function exportExcel() {
-  const rows = buildExportRows();
-  if (!rows.length) {
-    showLecturerNotice('Nothing to export', 'There are no submissions for this selection yet.', 'info');
-    return;
-  }
-  try {
-    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', 'xlsx');
-    const wb = window.XLSX.utils.book_new();
-    const ws = window.XLSX.utils.json_to_sheet(rows);
-    window.XLSX.utils.book_append_sheet(wb, ws, 'Results');
-    window.XLSX.writeFile(wb, 'quiz-results.xlsx');
-  } catch (err) {
-    console.error('Excel export failed:', err);
-    showLecturerNotice('Export failed', 'Could not generate the Excel file. Please try again.', 'error');
-  }
-}
-
-const BRAND = {
-  name: 'Peerloom Technologies Limited',
-  accent: [124, 58, 237], // matches --accent purple used across the app
-  accentDark: [76, 29, 149],
-  ink: [30, 41, 59],
-  muted: [100, 116, 139]
-};
-
-function initialsFor(name) {
-  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return '?';
-  return (words[0][0] + (words[1]?.[0] || '')).toUpperCase();
-}
-
-// Every report page (after the cover) gets the same slim header + footer:
-// a running title on top, and page number + copyright on the bottom.
-function drawPageChrome(doc, { title, pageLabel }) {
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-
-  doc.setDrawColor(...BRAND.accent);
-  doc.setLineWidth(0.6);
-  doc.line(14, 20, pageWidth - 14, 20);
-  doc.setFontSize(9);
-  doc.setTextColor(...BRAND.muted);
-  doc.text(title, 14, 15);
-  doc.text(pageLabel, pageWidth - 14, 15, { align: 'right' });
-
-  doc.setDrawColor(230, 230, 235);
-  doc.setLineWidth(0.4);
-  doc.line(14, pageHeight - 16, pageWidth - 14, pageHeight - 16);
-  doc.setFontSize(8);
-  doc.setTextColor(...BRAND.muted);
-  doc.text(`© ${new Date().getFullYear()} ${BRAND.name}. All rights reserved.`, 14, pageHeight - 10);
-  const pageCount = doc.internal.getNumberOfPages();
-  doc.text(`Page ${doc.internal.getCurrentPageInfo().pageNumber} of ${pageCount}`, pageWidth - 14, pageHeight - 10, { align: 'right' });
-}
-
-function drawCoverPage(doc, { institution, quizLabel, lecturerName, stats }) {
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-
-  // Full-bleed accent panel across the top third of the cover.
-  doc.setFillColor(...BRAND.accentDark);
-  doc.rect(0, 0, pageWidth, 92, 'F');
-  doc.setFillColor(...BRAND.accent);
-  doc.rect(0, 92, pageWidth, 6, 'F');
-
-  // Institution "logo" badge — a monogram, since no institution logo is
-  // uploaded anywhere in the product yet. Swap this for a real image once
-  // logo uploads exist.
-  doc.setFillColor(255, 255, 255);
-  doc.circle(28, 40, 15, 'F');
-  doc.setTextColor(...BRAND.accentDark);
-  doc.setFontSize(16);
-  doc.setFont(undefined, 'bold');
-  doc.text(initialsFor(institution), 28, 44.5, { align: 'center' });
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(11);
-  doc.setFont(undefined, 'normal');
-  doc.text((institution || 'Institution').toUpperCase(), 52, 33);
-  doc.setFontSize(24);
-  doc.setFont(undefined, 'bold');
-  doc.text('Quiz Performance Report', 52, 46);
-  doc.setFontSize(12);
-  doc.setFont(undefined, 'normal');
-  doc.text(quizLabel, 52, 56, { maxWidth: pageWidth - 66 });
-
-  // Meta block beneath the banner.
-  doc.setTextColor(...BRAND.ink);
-  doc.setFontSize(10.5);
-  const metaY = 118;
-  const metaLine = (label, value, y) => {
-    doc.setFont(undefined, 'bold');
-    doc.text(label, 14, y);
-    doc.setFont(undefined, 'normal');
-    doc.text(value, 60, y);
-  };
-  metaLine('Prepared by:', lecturerName || 'Lecturer', metaY);
-  metaLine('Generated on:', new Date().toLocaleString('en', { dateStyle: 'long', timeStyle: 'short' }), metaY + 8);
-  metaLine('Report scope:', quizLabel, metaY + 16);
-  metaLine('Classification:', 'Confidential — for internal academic use', metaY + 24);
-
-  // Headline KPI strip.
-  const kpis = [
-    ['Average score', fmtPct(stats.average)],
-    ['Pass rate', fmtPct(stats.passRate)],
-    ['Completion rate', stats.completionRate != null ? `${stats.completionRate}%` : '—'],
-    ['Graded attempts', String(stats.gradedCount)]
-  ];
-  const kpiY = metaY + 40;
-  const kpiWidth = (pageWidth - 28 - 3 * 6) / 4;
-  kpis.forEach((kpi, i) => {
-    const x = 14 + i * (kpiWidth + 6);
-    doc.setFillColor(247, 245, 255);
-    doc.roundedRect(x, kpiY, kpiWidth, 30, 3, 3, 'F');
-    doc.setTextColor(...BRAND.accentDark);
-    doc.setFontSize(16);
-    doc.setFont(undefined, 'bold');
-    doc.text(kpi[1], x + kpiWidth / 2, kpiY + 15, { align: 'center' });
-    doc.setTextColor(...BRAND.muted);
-    doc.setFontSize(8.5);
-    doc.setFont(undefined, 'normal');
-    doc.text(kpi[0], x + kpiWidth / 2, kpiY + 23, { align: 'center' });
-  });
-
-  doc.setTextColor(...BRAND.muted);
-  doc.setFontSize(8);
-  doc.text(`© ${new Date().getFullYear()} ${BRAND.name}. All rights reserved.`, 14, pageHeight - 10);
-  doc.text('Page 1', pageWidth - 14, pageHeight - 10, { align: 'right' });
-}
-
-function drawExecutiveSummary(doc, stats) {
-  doc.addPage();
-  let y = 34;
-  doc.setTextColor(...BRAND.ink);
-  doc.setFontSize(15);
-  doc.setFont(undefined, 'bold');
-  doc.text('Executive summary', 14, y);
-  y += 9;
-  doc.setFontSize(10);
-  doc.setFont(undefined, 'normal');
-  doc.setTextColor(...BRAND.muted);
-  const summary = `This report covers ${stats.gradedCount} graded attempt${stats.gradedCount === 1 ? '' : 's'}. `
-    + `Students averaged ${fmtPct(stats.average)}, with a pass rate of ${fmtPct(stats.passRate)} `
-    + `and a completion rate of ${stats.completionRate != null ? stats.completionRate + '%' : 'an unknown share of'} assigned students. `
-    + `${stats.lateCount} submission${stats.lateCount === 1 ? ' was' : 's were'} received after the deadline.`;
-  const wrapped = doc.splitTextToSize(summary, doc.internal.pageSize.getWidth() - 28);
-  doc.text(wrapped, 14, y);
-  y += wrapped.length * 5 + 10;
-
-  const rows = [
-    ['Average score', fmtPct(stats.average)],
-    ['Highest score', fmtPct(stats.highest)],
-    ['Lowest score', fmtPct(stats.lowest)],
-    ['Median score', fmtPct(stats.med)],
-    ['Pass rate (≥50%)', fmtPct(stats.passRate)],
-    ['Completion rate', stats.completionRate != null ? `${stats.completionRate}%` : '—'],
-    ['Late submissions', String(stats.lateCount)],
-    ['Graded attempts', String(stats.gradedCount)]
-  ];
-  doc.autoTable({
-    startY: y,
-    margin: { top: 24, bottom: 22 },
-    head: [['Key metric', 'Value']],
-    body: rows,
-    theme: 'grid',
-    headStyles: { fillColor: BRAND.accent, textColor: 255, fontStyle: 'bold' },
-    styles: { fontSize: 10, cellPadding: 4 },
-    didDrawPage: () => drawPageChrome(doc, { title: 'Quiz Performance Report — Executive Summary', pageLabel: 'Summary' })
-  });
-
-  if (stats.gradedCount) {
-    let chartY = doc.lastAutoTable.finalY + 14;
-    if (chartY > doc.internal.pageSize.getHeight() - 70) {
-      doc.addPage();
-      drawPageChrome(doc, { title: 'Quiz Performance Report — Executive Summary', pageLabel: 'Summary' });
-      chartY = 30;
+  const modal = container.querySelector('#reportModal');
+  const close = () => { if (modal) modal.hidden = true; };
+  container.querySelector('#openReportBtn')?.addEventListener('click', () => {
+    if (!an.rows.length) {
+      showLecturerNotice('Nothing to export', 'There are no submissions for this selection yet.', 'info');
+      return;
     }
-    doc.setFontSize(12);
-    doc.setFont(undefined, 'bold');
-    doc.setTextColor(...BRAND.ink);
-    doc.text('Score distribution', 14, chartY);
-    chartY += 6;
+    modal.hidden = false;
+    modal.querySelector('[data-format="pdf"]')?.focus();
+  });
+  modal?.querySelectorAll('[data-close]').forEach((el) => el.addEventListener('click', close));
+  modal?.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
 
-    const chartHeight = 45;
-    const chartWidth = doc.internal.pageSize.getWidth() - 28;
-    const barGap = 6;
-    const barWidth = (chartWidth - barGap * (stats.distributionBuckets.length - 1)) / stats.distributionBuckets.length;
-    const maxCount = Math.max(1, ...stats.distributionBuckets.map((b) => b.count));
-    stats.distributionBuckets.forEach((bucket, i) => {
-      const barH = (bucket.count / maxCount) * chartHeight;
-      const x = 14 + i * (barWidth + barGap);
-      doc.setFillColor(...BRAND.accent);
-      doc.roundedRect(x, chartY + (chartHeight - barH), barWidth, Math.max(barH, 1), 1.5, 1.5, 'F');
-      doc.setFontSize(8.5);
-      doc.setTextColor(...BRAND.ink);
-      doc.text(String(bucket.count), x + barWidth / 2, chartY + chartHeight - barH - 2, { align: 'center' });
-      doc.setTextColor(...BRAND.muted);
-      doc.text(bucket.label, x + barWidth / 2, chartY + chartHeight + 6, { align: 'center' });
+  modal?.querySelectorAll('[data-format]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (exporting) return;
+      exporting = true;
+      const original = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i><strong>Preparing…</strong>';
+      try {
+        await exportReport(btn.dataset.format, {
+          ...an,
+          scopeLabel: scopeLabel(),
+          institution: state.profile?.institution || state.profile?.campus || state.profile?.custom_campus || 'Peerloom',
+          lecturerName: state.profile?.full_name || 'Lecturer'
+        });
+        close();
+      } catch (err) {
+        console.error('Report export failed:', err);
+        showLecturerNotice('Export failed', err?.message || 'Could not generate the report. Please try again.', 'error');
+      } finally {
+        exporting = false;
+        btn.disabled = false;
+        btn.innerHTML = original;
+      }
     });
-  }
-}
-
-function drawQuestionDifficulty(doc, questions) {
-  if (!questions.length) return;
-  doc.addPage();
-  drawPageChrome(doc, { title: 'Quiz Performance Report — Question Difficulty', pageLabel: 'Question analysis' });
-  doc.setFontSize(15);
-  doc.setFont(undefined, 'bold');
-  doc.setTextColor(...BRAND.ink);
-  doc.text('Question difficulty', 14, 34);
-
-  doc.autoTable({
-    startY: 40,
-    margin: { top: 24, bottom: 22 },
-    head: [['#', 'Question', 'Avg. score', 'Responses']],
-    body: questions.map((q, i) => [
-      String(i + 1),
-      (q.prompt || '').slice(0, 100) + ((q.prompt || '').length > 100 ? '…' : ''),
-      fmtPct(q.avgPct),
-      String(q.responseCount)
-    ]),
-    theme: 'striped',
-    headStyles: { fillColor: BRAND.accent, textColor: 255, fontStyle: 'bold' },
-    styles: { fontSize: 9, cellPadding: 3.5 },
-    columnStyles: { 0: { cellWidth: 10 }, 2: { cellWidth: 26 }, 3: { cellWidth: 26 } },
-    didDrawPage: () => drawPageChrome(doc, { title: 'Quiz Performance Report — Question Difficulty', pageLabel: 'Question analysis' })
   });
-}
-
-function drawDetailedResults(doc, rows) {
-  doc.addPage();
-  drawPageChrome(doc, { title: 'Quiz Performance Report — Detailed Results', pageLabel: 'Appendix' });
-  doc.setFontSize(15);
-  doc.setFont(undefined, 'bold');
-  doc.setTextColor(...BRAND.ink);
-  doc.text('Detailed results', 14, 34);
-
-  doc.autoTable({
-    startY: 40,
-    margin: { top: 24, bottom: 22 },
-    head: [Object.keys(rows[0])],
-    body: rows.map((r) => Object.values(r)),
-    theme: 'striped',
-    headStyles: { fillColor: BRAND.accent, textColor: 255, fontStyle: 'bold' },
-    styles: { fontSize: 8.5, cellPadding: 3 },
-    didDrawPage: () => drawPageChrome(doc, { title: 'Quiz Performance Report — Detailed Results', pageLabel: 'Appendix' })
-  });
-}
-
-async function exportPdf(stats) {
-  const rows = buildExportRows();
-  if (!rows.length) {
-    showLecturerNotice('Nothing to export', 'There are no submissions for this selection yet.', 'info');
-    return;
-  }
-  try {
-    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js', 'jspdf');
-    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js', 'jspdf-autotable');
-    const { jsPDF } = window.jspdf;
-    const doc = new jsPDF();
-
-    const activeQuiz = state.selectedQuizId === 'all' ? null : state.quizzes.find((q) => q.id === state.selectedQuizId);
-    const quizLabel = activeQuiz ? activeQuiz.title || 'Untitled quiz' : `All quizzes (${state.quizzes.length})`;
-    const institution = state.profile?.institution || state.profile?.campus || state.profile?.custom_campus || 'Institution';
-    const lecturerName = state.profile?.full_name || 'Lecturer';
-
-    drawCoverPage(doc, { institution, quizLabel, lecturerName, stats });
-    drawExecutiveSummary(doc, stats);
-    drawQuestionDifficulty(doc, stats.questionDifficulty.filter((q) => q.responseCount > 0));
-    drawDetailedResults(doc, rows);
-
-    doc.save(`${(quizLabel || 'quiz-results').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-report.pdf`);
-  } catch (err) {
-    console.error('PDF export failed:', err);
-    showLecturerNotice('Export failed', 'Could not generate the PDF. Please try again.', 'error');
-  }
 }
 
 /* ============================================================
@@ -623,15 +371,16 @@ async function exportPdf(stats) {
    ============================================================ */
 
 async function refresh(container) {
+  const token = ++loadToken;
   await loadData(state.profile);
-  const stats = computeStats();
-  container.innerHTML = renderShell(stats);
-  wireShell(container, stats);
+  if (token !== loadToken || !container.isConnected) return; // a newer selection won
+  const an = computeAnalytics();
+  container.innerHTML = renderShell(an);
+  wireShell(container, an);
 }
 
 async function renderResultsSection(container, profile) {
   if (!container) return;
-  activeContainer = container;
   state.profile = profile;
 
   container.innerHTML = `
@@ -647,6 +396,7 @@ async function renderResultsSection(container, profile) {
     await refresh(container);
   } catch (err) {
     console.error('Failed to load results:', err);
+    container.innerHTML = `<section class="hero-card"><div><div class="hero-badge"><i class="fa-solid fa-chart-line"></i> Results</div><h3>Could not load results</h3><p>Please check your connection and reopen this page.</p></div></section>`;
   }
 }
 

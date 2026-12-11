@@ -69,8 +69,16 @@ import { supabase } from './supabaseClient.js';
   // load and on resize so it stays correct if the navbar wraps to a second
   // row on a narrow screen.
   let container = null;
+  // The lecturer dashboard has no top navbar: it is a sidebar + main panel
+  // layout. A fixed banner at top:0 there would sit on top of the sidebar
+  // and the mobile toolbar, so on that page the banner stack lives inside
+  // the main panel instead, pinned (sticky) to the top of it.
+  function lecturerPanel() {
+    return document.getElementById('lecturerShell') ? document.querySelector('.main-panel') : null;
+  }
+
   function positionContainer() {
-    if (!container) return;
+    if (!container || lecturerPanel()) return; // in-flow there, nothing to measure
     const nav = document.querySelector('#navbar, .navbar, nav');
     const navHeight = nav ? nav.getBoundingClientRect().height : 0;
     container.style.top = navHeight + 'px';
@@ -80,6 +88,12 @@ import { supabase } from './supabaseClient.js';
     if (container) return container;
     container = document.createElement('div');
     container.id = 'moderationBannerStack';
+    const panel = lecturerPanel();
+    if (panel) {
+      container.style.cssText = 'position:sticky; top:0; z-index:60; display:flex; flex-direction:column; width:100%; flex:none;';
+      panel.insertBefore(container, panel.firstChild);
+      return container;
+    }
     container.style.cssText = 'position:fixed; left:0; right:0; z-index:999; display:flex; flex-direction:column;';
     document.body.appendChild(container);
     positionContainer();

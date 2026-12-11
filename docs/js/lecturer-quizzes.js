@@ -51,6 +51,7 @@ let listCache = [];
 const ALLOWED_VISIBILITY = ['institution', 'group', 'private', 'public'];
 
 function resetQuizSession() {
+  expandedQuestions.clear();
   quizState = null;
   currentDraftId = null;
   loadedStatus = null;
@@ -65,10 +66,10 @@ function toIsoOrNull(value) {
 // Updates a quiz's status and PROVES it worked. A plain supabase update never
 // throws on a database error, and Row Level Security can quietly update zero
 // rows, so the old code showed "Quiz archived" even when nothing changed.
-async function setQuizStatus(quizId, status) {
+async function setQuizStatus(quizId, status, extra = {}) {
   const { data, error } = await supabase
     .from('quizzes')
-    .update({ status, updated_at: new Date().toISOString() })
+    .update({ status, ...extra, updated_at: new Date().toISOString() })
     .eq('id', quizId)
     .select('id');
   if (error) throw error;
@@ -276,6 +277,7 @@ async function loadQuizDraft(quizId, profile) {
   currentDraftId = quizId;
   loadedStatus = data.status || 'draft';
   quizState.__loadedFor = quizId;
+  expandedQuestions.clear();
   return quizState;
 }
 
@@ -375,7 +377,7 @@ async function saveQuiz(payload, profile, isPublishing = false) {
     finalStatus = 'published';
   }
   loadedStatus = finalStatus;
-  if (quizState) quizState = { ...quizState, status: finalStatus, __loadedFor: quizId };
+  if (quizState) quizState = { ...quizState, status: finalStatus, __loadedFor: quizId, __dirty: false };
 
   // Students are told once, the first time a quiz goes live, not on every re-save.
   if (isPublishing && wasStatus !== 'published' && payload.target_groups?.length) {
@@ -405,84 +407,183 @@ async function deleteQuiz(quizId) {
   if (error) throw error;
 }
 
-function renderQuestionCard(question, index, onUpdate, onDelete, onReorder) {
-  const optionsMarkup = question.type === 'mcq'
+// Which question cards are open in the editor (UI-only, never saved).
+const expandedQuestions = new Set();
+let previewDevice = 'desktop';
+let dragKind = null;
+
+function plural(n, one, many) { return `${n} ${n === 1 ? one : (many || `${one}s`)}`; }
+
+function questionTotals(state) {
+  const questions = state.questions || [];
+  return { count: questions.length, points: questions.reduce((s, q) => s + (Number(q.points) || 0), 0) };
+}
+
+function isQuestionComplete(q) {
+  if (!String(q.prompt || '').trim()) return false;
+  if (!(Number(q.points) >= 1)) return false;
+  if (q.type === 'mcq') {
+    const opts = q.options || [];
+    if (opts.length < 2 || opts.some((o) => !String(o.text || '').trim())) return false;
+    if (Number(q.correct_option) < 0 || Number(q.correct_option) >= opts.length) return false;
+  }
+  return true;
+}
+
+// The checklist that tells a lecturer, live, what still stands between
+// them and Publish (mirrors validateQuiz so the two never disagree).
+function getReadiness(state) {
+  const questions = state.questions || [];
+  const open = toIsoOrNull(state.open_date);
+  const close = toIsoOrNull(state.close_date);
+  const scheduleOk = Number(state.time_limit) >= 1 && Number(state.attempts_allowed) >= 1 && !(open && close && new Date(close) <= new Date(open));
+  const incomplete = questions.filter((q) => !isQuestionComplete(q)).length;
+  return [
+    { ok: !!String(state.title || '').trim(), label: 'Quiz has a title' },
+    { ok: questions.length > 0, label: questions.length ? plural(questions.length, 'question') : 'Add at least one question' },
+    { ok: questions.length > 0 && incomplete === 0, label: incomplete ? `${plural(incomplete, 'question')} to finish` : 'All questions complete' },
+    { ok: (state.target_groups || []).length > 0, label: (state.target_groups || []).length ? `Sent to ${plural(state.target_groups.length, 'group')}` : 'Choose a course group' },
+    { ok: scheduleOk, label: scheduleOk ? 'Schedule looks good' : 'Check time limit, attempts and dates' }
+  ];
+}
+
+function renderReadiness(state) {
+  const items = getReadiness(state);
+  const done = items.filter((i) => i.ok).length;
+  const totals = questionTotals(state);
+  return `
+    <div class="qs-ready-head">
+      <strong>${done === items.length ? 'Ready to publish' : `${done} of ${items.length} ready`}</strong>
+      <div class="qs-ready-bar"><span style="width:${Math.round((done / items.length) * 100)}%"></span></div>
+    </div>
+    <ul class="qs-checklist">
+      ${items.map((i) => `<li class="${i.ok ? 'ok' : ''}"><i class="fa-solid ${i.ok ? 'fa-circle-check' : 'fa-circle'}"></i><span>${escapeHtml(i.label)}</span></li>`).join('')}
+    </ul>
+    <div class="qs-totals">
+      <div><b>${totals.count}</b><span>Questions</span></div>
+      <div><b>${totals.points}</b><span>Total points</span></div>
+      <div><b>${Number(state.time_limit) || 0}</b><span>Minutes</span></div>
+    </div>`;
+}
+
+function saveStateLabel(state) {
+  if (!currentDraftId) return { text: 'Not saved yet', cls: 'new' };
+  return state.__dirty ? { text: 'Unsaved changes', cls: 'dirty' } : { text: 'All changes saved', cls: 'saved' };
+}
+
+function renderQuestionCard(question, index) {
+  const isMcq = question.type === 'mcq';
+  const open = expandedQuestions.has(question.id);
+  const complete = isQuestionComplete(question);
+  const optionsMarkup = isMcq
     ? `
-      <div class="option-list" data-question-index="${index}">
+      <div class="qs-options" data-question-index="${index}">
         ${question.options.map((option, optionIndex) => `
-          <div class="option-row" draggable="true" data-option-index="${optionIndex}">
-            <div class="option-handle"><i class="fa-solid fa-grip-lines"></i></div>
-            <label class="option-radio">
+          <div class="qs-option ${Number(question.correct_option) === optionIndex ? 'correct' : ''}" data-option-index="${optionIndex}">
+            <span class="option-handle qs-grip" title="Drag to reorder"><i class="fa-solid fa-grip-vertical"></i></span>
+            <label class="qs-radio" title="Mark as the correct answer">
               <input type="radio" name="correct-${index}" value="${optionIndex}" data-action="correct-option" data-index="${index}" data-option-index="${optionIndex}" ${Number(question.correct_option) === optionIndex ? 'checked' : ''}>
+              <span class="qs-radio-dot"><i class="fa-solid fa-check"></i></span>
             </label>
-            <input class="quiz-input" type="text" value="${escapeHtml(option.text)}" data-action="option-text" data-index="${index}" data-option-index="${optionIndex}" placeholder="Option ${optionIndex + 1}" />
-            <button class="subtle-action" data-action="delete-option" data-index="${index}" data-option-index="${optionIndex}"><i class="fa-solid fa-xmark"></i></button>
+            <input class="qs-input" type="text" value="${escapeHtml(option.text)}" data-action="option-text" data-index="${index}" data-option-index="${optionIndex}" placeholder="Option ${optionIndex + 1}" />
+            <button type="button" class="qs-icon-btn" data-action="delete-option" data-index="${index}" data-option-index="${optionIndex}" aria-label="Remove option"><i class="fa-solid fa-xmark"></i></button>
           </div>
         `).join('')}
-      </div>
-      <div class="quiz-inline-actions">
-        <button class="secondary-btn small" data-action="add-option" data-index="${index}">Add option</button>
-        <label class="inline-toggle">
-          <input type="checkbox" ${question.shuffle_options ? 'checked' : ''} data-action="shuffle-options" data-index="${index}">
-          <span>Shuffle options</span>
-        </label>
-      </div>
-    `
+        <div class="qs-option-foot">
+          <button type="button" class="qs-link-btn" data-action="add-option" data-index="${index}"><i class="fa-solid fa-plus"></i> Add option</button>
+          <label class="qs-switch-row">
+            <span>Shuffle options</span>
+            <span class="qs-switch"><input type="checkbox" ${question.shuffle_options ? 'checked' : ''} data-action="shuffle-options" data-index="${index}"><i></i></span>
+          </label>
+        </div>
+        <p class="qs-hint">Tap the circle next to the right answer.</p>
+      </div>`
     : `
-      <div class="quiz-inline-actions">
-        <label class="inline-field">
-          <span>Character limit</span>
-          <input class="quiz-input compact" type="number" min="0" value="${question.character_limit || 200}" data-action="character-limit" data-index="${index}">
-        </label>
-      </div>
-    `;
+      <label class="qs-field qs-inline-field">
+        <span>Character limit</span>
+        <input class="qs-input compact" type="number" min="0" value="${question.character_limit || 200}" data-action="character-limit" data-index="${index}">
+      </label>`;
 
   return `
-    <article class="question-card" draggable="true" data-question-index="${index}">
-      <div class="question-card-top">
-        <div>
-          <span class="badge-pill soft">${getQuestionTypeLabel(question.type)}</span>
-          <h4>Question ${index + 1}</h4>
+    <article class="qs-q question-card ${open ? 'open' : ''} ${complete ? '' : 'incomplete'}" data-question-index="${index}" data-qid="${escapeHtml(question.id)}">
+      <header class="qs-q-head" data-action="toggle-question" data-index="${index}">
+        <span class="qs-grip qs-q-grip" title="Drag to reorder"><i class="fa-solid fa-grip-vertical"></i></span>
+        <span class="qs-q-num">${index + 1}</span>
+        <div class="qs-q-title">
+          <strong>${escapeHtml(question.prompt ? question.prompt.slice(0, 120) : 'New question')}</strong>
+          <span><em class="qs-chip">${getQuestionTypeLabel(question.type)}</em><em class="qs-chip soft">${Number(question.points) || 0} pt${Number(question.points) === 1 ? '' : 's'}</em>${complete ? '' : '<em class="qs-chip warn">Needs attention</em>'}</span>
         </div>
-        <div class="question-card-actions">
-          <button class="subtle-action" data-action="move-question-up" data-index="${index}"><i class="fa-solid fa-arrow-up"></i></button>
-          <button class="subtle-action" data-action="move-question-down" data-index="${index}"><i class="fa-solid fa-arrow-down"></i></button>
-          <button class="subtle-action danger" data-action="delete-question" data-index="${index}"><i class="fa-solid fa-trash"></i></button>
+        <div class="qs-q-tools">
+          <button type="button" class="qs-icon-btn" data-action="move-question-up" data-index="${index}" aria-label="Move up"><i class="fa-solid fa-arrow-up"></i></button>
+          <button type="button" class="qs-icon-btn" data-action="move-question-down" data-index="${index}" aria-label="Move down"><i class="fa-solid fa-arrow-down"></i></button>
+          <button type="button" class="qs-icon-btn danger" data-action="delete-question" data-index="${index}" aria-label="Delete question"><i class="fa-solid fa-trash"></i></button>
         </div>
-      </div>
-      <div class="question-grid">
-        <label class="field-group full">
+        <i class="fa-solid fa-chevron-down qs-q-chev" aria-hidden="true"></i>
+      </header>
+      <div class="qs-q-body">
+        <label class="qs-field">
           <span>Question</span>
-          <textarea class="quiz-input" rows="3" data-action="question-prompt" data-index="${index}" placeholder="Compose a thoughtful prompt...">${escapeHtml(question.prompt)}</textarea>
+          <textarea class="qs-input" rows="3" data-action="question-prompt" data-index="${index}" placeholder="Write your question…">${escapeHtml(question.prompt)}</textarea>
         </label>
-        <label class="field-group">
-          <span>Type</span>
-          <select class="quiz-input" data-action="question-type" data-index="${index}">
-            <option value="mcq" ${question.type === 'mcq' ? 'selected' : ''}>Multiple Choice</option>
-            <option value="short_answer" ${question.type === 'short_answer' ? 'selected' : ''}>Short Answer</option>
-            <option value="essay" ${question.type === 'essay' ? 'selected' : ''}>Essay</option>
-          </select>
-        </label>
-        <label class="field-group">
-          <span>Points</span>
-          <input class="quiz-input" type="number" min="1" value="${question.points || (question.type === 'mcq' ? 1 : 10)}" data-action="question-points" data-index="${index}">
-        </label>
-        <label class="field-group">
-          <span>Required</span>
-          <input type="checkbox" ${question.required ? 'checked' : ''} data-action="question-required" data-index="${index}">
-        </label>
-        <label class="field-group full">
-          <span>Optional explanation</span>
-          <textarea class="quiz-input" rows="2" data-action="question-explanation" data-index="${index}" placeholder="Share a concise explanation for learners...">${escapeHtml(question.explanation)}</textarea>
-        </label>
+        <div class="qs-row">
+          <label class="qs-field">
+            <span>Type</span>
+            <select class="qs-input" data-action="question-type" data-index="${index}">
+              <option value="mcq" ${isMcq ? 'selected' : ''}>Multiple choice</option>
+              <option value="short_answer" ${question.type === 'short_answer' ? 'selected' : ''}>Short answer</option>
+              <option value="essay" ${question.type === 'essay' ? 'selected' : ''}>Essay</option>
+            </select>
+          </label>
+          <label class="qs-field">
+            <span>Points</span>
+            <input class="qs-input" type="number" min="1" value="${question.points || (isMcq ? 1 : 10)}" data-action="question-points" data-index="${index}">
+          </label>
+          <div class="qs-field">
+            <span>Required</span>
+            <label class="qs-switch"><input type="checkbox" ${question.required ? 'checked' : ''} data-action="question-required" data-index="${index}"><i></i></label>
+          </div>
+        </div>
         ${optionsMarkup}
+        <label class="qs-field">
+          <span>Explanation <small>(optional, shown after grading)</small></span>
+          <textarea class="qs-input" rows="2" data-action="question-explanation" data-index="${index}" placeholder="Why is this the right answer?">${escapeHtml(question.explanation)}</textarea>
+        </label>
       </div>
     </article>
   `;
 }
 
+function renderPreviewBody(state) {
+  const groupNames = (state.groups || []).filter((g) => (state.target_groups || []).includes(g.id)).map((g) => g.name);
+  return `
+    <div class="qs-pv">
+      <div class="qs-pv-head">
+        <h3>${escapeHtml(state.title || 'Untitled quiz')}</h3>
+        ${state.description ? `<p>${escapeHtml(state.description)}</p>` : ''}
+        <div class="qs-pv-meta">
+          <span><i class="fa-regular fa-clock"></i> ${Number(state.time_limit) || 0} min</span>
+          <span><i class="fa-solid fa-rotate-right"></i> ${plural(Number(state.attempts_allowed) || 1, 'attempt')}</span>
+          <span><i class="fa-solid fa-star"></i> ${questionTotals(state).points} pts</span>
+          <span><i class="fa-solid fa-users"></i> ${groupNames.length ? escapeHtml(groupNames.join(', ')) : 'No groups selected yet'}</span>
+        </div>
+      </div>
+      ${state.instructions ? `<div class="qs-pv-note"><strong>Instructions</strong><p>${escapeHtml(state.instructions)}</p></div>` : ''}
+      ${(state.questions || []).map((q, i) => `
+        <section class="qs-pv-q">
+          <div class="qs-pv-qtop"><strong>${i + 1}. ${escapeHtml(q.prompt || 'Question text goes here')}</strong><span>${Number(q.points) || 0} pt${Number(q.points) === 1 ? '' : 's'}</span></div>
+          ${q.type === 'mcq'
+            ? `<div class="qs-pv-opts">${(q.options || []).map((o) => `<label><input type="radio" disabled><span>${escapeHtml(o.text || 'Option')}</span></label>`).join('')}</div>`
+            : `<div class="qs-pv-text">${q.type === 'essay' ? 'Long answer' : 'Short answer'}${q.character_limit ? ` · up to ${q.character_limit} characters` : ''}</div>`}
+        </section>`).join('') || '<p class="qs-hint">No questions yet.</p>'}
+    </div>`;
+}
+
 function renderBuilderView(container, profile, onSectionChange) {
   const state = ensureState(profile);
+  if (!state.__expandInit) {
+    state.__expandInit = true;
+    if ((state.questions || []).length <= 3) state.questions.forEach((q) => expandedQuestions.add(q.id));
+  }
   const groups = quizState.groups || [];
   const filteredGroups = groups.filter((group) => {
     const visibilityMatch = !state.visibilityFilter
@@ -491,254 +592,113 @@ function renderBuilderView(container, profile, onSectionChange) {
     const searchMatch = !state.searchTerm || `${group.name} ${group.course_code}`.toLowerCase().includes(state.searchTerm.toLowerCase());
     return visibilityMatch && searchMatch;
   });
+  const saveInfo = saveStateLabel(state);
+  const statusKey = loadedStatus || 'draft';
+  const isLive = loadedStatus === 'published';
+  const seg = (action, current, options) => `<div class="qs-seg" role="radiogroup">${options.map(([value, label]) => `<button type="button" role="radio" aria-checked="${current === value}" class="${current === value ? 'on' : ''}" data-action="${action}" data-value="${value}">${label}</button>`).join('')}</div>`;
 
   container.innerHTML = `
-    <section class="quiz-shell">
-      <div class="quiz-hero glass-card">
-        <div>
-          <div class="hero-badge"><i class="fa-solid fa-wand-magic-sparkles"></i> Lecturer quiz studio</div>
-          <h3>${state.title ? escapeHtml(state.title) : 'Compose a polished assessment'}</h3>
-          <p>Create a quiz with a calm, guided workflow tailored for your institution. Drafts stay private until you publish them to your course groups.</p>
-        </div>
-        <div class="hero-actions">
-          <button class="secondary-btn" data-action="open-drafts"><i class="fa-solid fa-file-lines"></i> Drafts</button>
-        </div>
+    <section class="qs">
+      <div class="qs-top">
+        <button type="button" class="qs-back" data-action="open-drafts"><i class="fa-solid fa-chevron-left"></i> Drafts</button>
+        <span class="qs-status ${statusKey}">${escapeHtml(getStatusBadge(statusKey))}</span>
       </div>
+      <input class="qs-title" type="text" value="${escapeHtml(state.title)}" data-action="quiz-title" placeholder="Untitled quiz" maxlength="120" aria-label="Quiz title">
+      <p class="qs-sub">Build your assessment, choose who gets it, then publish. Drafts stay private until you do.</p>
 
-      <div class="quiz-stepper glass-card">
-        <div class="step-pill active"><span>1</span> Quiz info</div>
-        <div class="step-pill active"><span>2</span> Target audience</div>
-        <div class="step-pill active"><span>3</span> Questions</div>
-        <div class="step-pill active"><span>4</span> Preview</div>
-        <div class="step-pill active"><span>5</span> Publish</div>
-      </div>
-
-      <div class="quiz-grid">
-        <div class="quiz-main-column">
-          <section class="glass-card quiz-section">
-            <div class="section-header">
-              <div>
-                <h4>Quiz information</h4>
-                <p>Shape the assessment details and publishing window.</p>
-              </div>
-              <span class="badge-pill soft">Step 1</span>
-            </div>
-            <div class="field-grid">
-              <label class="field-group full">
-                <span>Quiz title</span>
-                <input class="quiz-input" type="text" value="${escapeHtml(state.title)}" data-action="quiz-title" placeholder="Midterm review: Algorithms">
-              </label>
-              <label class="field-group full">
-                <span>Description</span>
-                <textarea class="quiz-input" rows="3" data-action="quiz-description" placeholder="What should learners expect from this quiz?">${escapeHtml(state.description)}</textarea>
-              </label>
-              <label class="field-group full">
-                <span>Instructions</span>
-                <textarea class="quiz-input" rows="3" data-action="quiz-instructions" placeholder="Explain timing, submission, and any expectations.">${escapeHtml(state.instructions)}</textarea>
-              </label>
-              <label class="field-group">
-                <span>Quiz type</span>
-                <select class="quiz-input" data-action="quiz-type">
-                  <option value="multiple_choice" ${state.quiz_type === 'multiple_choice' ? 'selected' : ''}>Multiple Choice</option>
-                  <option value="short_answer" ${state.quiz_type === 'short_answer' ? 'selected' : ''}>Short Answer</option>
-                  <option value="long_answer" ${state.quiz_type === 'long_answer' ? 'selected' : ''}>Long Answer</option>
-                  <option value="mixed" ${state.quiz_type === 'mixed' ? 'selected' : ''}>Mixed Quiz</option>
-                </select>
-              </label>
-              <label class="field-group">
-                <span>Time limit (mins)</span>
-                <input class="quiz-input" type="number" min="1" value="${state.time_limit || 30}" data-action="quiz-time-limit">
-              </label>
-              <label class="field-group">
-                <span>Open date</span>
-                <input class="quiz-input" type="datetime-local" value="${toInputValue(state.open_date)}" data-action="quiz-open-date">
-              </label>
-              <label class="field-group">
-                <span>Close date</span>
-                <input class="quiz-input" type="datetime-local" value="${toInputValue(state.close_date)}" data-action="quiz-close-date">
-              </label>
-              <label class="field-group">
-                <span>Attempts allowed</span>
-                <input class="quiz-input" type="number" min="1" value="${state.attempts_allowed || 1}" data-action="quiz-attempts">
-              </label>
-              <div class="field-group field-group-checkbox full">
-                <div class="field-group-checkbox-row">
-                  <span>Let students review answers after grading</span>
-                  <label class="toggle-switch">
-                    <input type="checkbox" data-action="quiz-allow-review" ${state.allow_review ? 'checked' : ''}>
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-                <small class="field-hint">Students can only see this once you've finished grading their attempt — read-only, and entirely your call.</small>
-              </div>
-              <label class="field-group">
-                <span>Visibility</span>
-                <select class="quiz-input" data-action="quiz-visibility">
-                  <option value="institution" ${state.visibility === 'institution' ? 'selected' : ''}>Institution</option>
-                  <option value="group" ${state.visibility === 'group' ? 'selected' : ''}>Selected groups</option>
-                </select>
-              </label>
-              <label class="field-group">
-                <span>Status</span>
-                <select class="quiz-input" data-action="quiz-status">
-                  <option value="draft" ${state.status === 'draft' ? 'selected' : ''}>Draft</option>
-                  <option value="published" ${state.status === 'published' ? 'selected' : ''}>Published</option>
-                  ${state.status === 'closed' ? '<option value="closed" selected>Closed</option>' : ''}
-                  ${state.status === 'archived' ? '<option value="archived" selected>Archived</option>' : ''}
-                </select>
-              </label>
+      <div class="qs-grid">
+        <div class="qs-main">
+          <section class="qs-card quiz-section">
+            <header class="qs-card-head"><span class="qs-step">1</span><div><h4>Details</h4><p>What students will see before they start.</p></div></header>
+            <div class="qs-fields">
+              <label class="qs-field full"><span>Description</span><textarea class="qs-input" rows="2" data-action="quiz-description" placeholder="What is this quiz about?">${escapeHtml(state.description)}</textarea></label>
+              <label class="qs-field full"><span>Instructions</span><textarea class="qs-input" rows="2" data-action="quiz-instructions" placeholder="Timing, rules, anything students should know.">${escapeHtml(state.instructions)}</textarea></label>
+              <div class="qs-field full"><span>Format</span>${seg('quiz-type-set', state.quiz_type, [['mixed', 'Mixed'], ['multiple_choice', 'Multiple choice'], ['short_answer', 'Short answer'], ['long_answer', 'Long answer']])}</div>
             </div>
           </section>
 
-          <section class="glass-card quiz-section">
-            <div class="section-header">
-              <div>
-                <h4>Target audience</h4>
-                <p>Institution is locked to your campus and you can publish to one or multiple course groups.</p>
-              </div>
-              <span class="badge-pill soft">Step 2</span>
-            </div>
-            <div class="locked-institution">
-              <i class="fa-solid fa-building-columns"></i>
-              <div>
-                <strong>${escapeHtml(profile?.institution || state.institution || 'Your institution')}</strong>
-                <p>Only course groups you created are shown here.</p>
+          <section class="qs-card quiz-section">
+            <header class="qs-card-head"><span class="qs-step">2</span><div><h4>Timing &amp; rules</h4><p>When it opens, how long it runs and how many tries.</p></div></header>
+            <div class="qs-fields cols">
+              <label class="qs-field"><span>Time limit</span><div class="qs-unit"><input class="qs-input" type="number" min="1" value="${state.time_limit || 30}" data-action="quiz-time-limit"><em>min</em></div></label>
+              <label class="qs-field"><span>Attempts allowed</span><input class="qs-input" type="number" min="1" value="${state.attempts_allowed || 1}" data-action="quiz-attempts"></label>
+              <label class="qs-field"><span>Opens</span><input class="qs-input" type="datetime-local" value="${toInputValue(state.open_date)}" data-action="quiz-open-date"></label>
+              <label class="qs-field"><span>Closes</span><input class="qs-input" type="datetime-local" value="${toInputValue(state.close_date)}" data-action="quiz-close-date"></label>
+              <div class="qs-field full qs-switch-line">
+                <div><strong>Let students review answers</strong><small>Only after you have graded their attempt. Read-only.</small></div>
+                <label class="qs-switch"><input type="checkbox" data-action="quiz-allow-review" ${state.allow_review ? 'checked' : ''}><i></i></label>
               </div>
             </div>
-            <div class="filter-row">
-              <label class="field-group">
-                <span>Visibility</span>
-                <select class="quiz-input" data-action="group-visibility-filter">
-                  <option value="">All groups</option>
-                  <option value="public" ${state.visibilityFilter === 'public' ? 'selected' : ''}>Public</option>
-                  <option value="private" ${state.visibilityFilter === 'private' ? 'selected' : ''}>Private</option>
-                </select>
-              </label>
-              <label class="field-group flex">
-                <span>Search</span>
-                <input class="quiz-input" type="search" value="${escapeHtml(state.searchTerm || '')}" data-action="group-search-filter" placeholder="Search by name or course code">
-              </label>
+          </section>
+
+          <section class="qs-card quiz-section">
+            <header class="qs-card-head"><span class="qs-step">3</span><div><h4>Audience</h4><p>${escapeHtml(profile?.institution || state.institution || 'Your institution')} · only groups you created appear here.</p></div></header>
+            <div class="qs-filters">
+              ${seg('group-visibility-set', state.visibilityFilter || '', [['', 'All'], ['public', 'Public'], ['private', 'Private']])}
+              <input class="qs-input" type="search" value="${escapeHtml(state.searchTerm || '')}" data-action="group-search-filter" placeholder="Search groups">
             </div>
-            <div class="group-list">
+            <div class="qs-groups">
               ${quizState.groupsLoadFailed
-                ? '<p class="empty-state error-state"><i class="fa-solid fa-triangle-exclamation"></i> Could not load your course groups right now. Please refresh the page — if this keeps happening, your account may not have permission to see groups you created.</p>'
+                ? '<p class="qs-empty error"><i class="fa-solid fa-triangle-exclamation"></i> Could not load your course groups. Please refresh the page. If this keeps happening, your account may not have permission to see groups you created.</p>'
                 : filteredGroups.length ? filteredGroups.map((group) => `
-                <label class="group-chip ${state.target_groups.includes(group.id) ? 'selected' : ''} ${group.is_frozen ? 'disabled' : ''}">
+                <label class="qs-group ${state.target_groups.includes(group.id) ? 'selected' : ''} ${group.is_frozen ? 'disabled' : ''}">
                   <input type="checkbox" value="${group.id}" ${state.target_groups.includes(group.id) ? 'checked' : ''} ${group.is_frozen ? 'disabled' : ''} data-action="target-group">
-                  <span>
-                    <strong>${escapeHtml(group.name)}</strong>
-                    <small>${escapeHtml(group.course_code || 'No course code')} • ${group.member_count ?? 0} members${group.is_frozen ? ' • Frozen' : ''}</small>
-                  </span>
-                </label>
-              `).join('') : '<p class="empty-state">You have not created any course groups yet. Create one from My Course Groups first.</p>'}
+                  <span class="qs-group-tick"><i class="fa-solid fa-check"></i></span>
+                  <span class="qs-group-txt"><strong>${escapeHtml(group.name)}</strong><small>${escapeHtml(group.course_code || 'No course code')} · ${plural(group.member_count ?? 0, 'member')}${group.is_frozen ? ' · Frozen' : ''}</small></span>
+                </label>`).join('') : '<p class="qs-empty">You have not created any course groups yet. Create one from My Course Groups first.</p>'}
             </div>
           </section>
 
-          <section class="glass-card quiz-section">
-            <div class="section-header">
-              <div>
-                <h4>Question builder</h4>
-                <p>Mix multiple choice, short answer, and essay prompts in one quiz.</p>
-              </div>
-              <span class="badge-pill soft">Step 3</span>
-            </div>
-            <div class="quiz-inline-actions">
-              <button class="secondary-btn small" data-action="add-question-mcq"><i class="fa-solid fa-plus"></i> Add MCQ</button>
-              <button class="secondary-btn small" data-action="add-question-short"><i class="fa-solid fa-plus"></i> Add short answer</button>
-              <button class="secondary-btn small" data-action="add-question-essay"><i class="fa-solid fa-plus"></i> Add essay</button>
-            </div>
-            <div class="question-stack">
+          <section class="qs-card quiz-section">
+            <header class="qs-card-head"><span class="qs-step">4</span><div><h4>Questions</h4><p>Tap a question to edit it. Drag the handle to reorder.</p></div></header>
+            <div class="question-stack qs-qstack">
               ${(state.questions || []).map((question, index) => renderQuestionCard(question, index)).join('')}
             </div>
-            ${(state.questions || []).length ? `
-              <div class="quiz-bottom-add-row">
-                <button class="secondary-btn small" data-action="add-question-mcq"><i class="fa-solid fa-plus"></i> Add MCQ</button>
-                <button class="secondary-btn small" data-action="add-question-short"><i class="fa-solid fa-plus"></i> Add short answer</button>
-                <button class="secondary-btn small" data-action="add-question-essay"><i class="fa-solid fa-plus"></i> Add essay</button>
-              </div>
-            ` : ''}
-          </section>
-
-          <section class="glass-card quiz-section">
-            <div class="section-header">
-              <div>
-                <h4>Live preview</h4>
-                <p>Preview the assessment exactly as learners will experience it.</p>
-              </div>
-              <span class="badge-pill soft">Step 4</span>
-            </div>
-            <div class="preview-tabs">
-              <button class="preview-tab ${currentPreviewMode === 'desktop' ? 'active' : ''}" data-action="preview-desktop">Desktop</button>
-              <button class="preview-tab ${currentPreviewMode === 'tablet' ? 'active' : ''}" data-action="preview-tablet">Tablet</button>
-              <button class="preview-tab ${currentPreviewMode === 'mobile' ? 'active' : ''}" data-action="preview-mobile">Mobile</button>
-            </div>
-            <div class="preview-frame ${currentPreviewMode}">
-              <div class="quiz-preview-card">
-                <div class="preview-heading">
-                  <h5>${escapeHtml(state.title || 'Untitled quiz')}</h5>
-                  <p>${escapeHtml(state.description || 'A polished preview will appear here as you build your assessment.')}</p>
-                  <div class="preview-meta">
-                    <span><i class="fa-solid fa-clock"></i> ${state.time_limit || 30} mins</span>
-                    <span><i class="fa-solid fa-users"></i> ${state.target_groups.length ? `${state.target_groups.length} group${state.target_groups.length > 1 ? 's' : ''}` : 'No groups selected yet'}</span>
-                  </div>
-                </div>
-                <div class="preview-instructions">
-                  <strong>Instructions</strong>
-                  <p>${escapeHtml(state.instructions || 'Use the provided instructions to guide learners through the experience.')}</p>
-                </div>
-                ${(state.questions || []).map((question, index) => `
-                  <div class="preview-question">
-                    <div class="preview-question-top">
-                      <strong>${index + 1}. ${escapeHtml(question.prompt || 'Question prompt goes here')}</strong>
-                      <span>${getQuestionTypeLabel(question.type)} • ${question.points || 10} pts</span>
-                    </div>
-                    ${question.type === 'mcq' ? `
-                      <div class="preview-options">
-                        ${(question.options || []).map((option) => `<label class="preview-option"><input type="radio" disabled>${escapeHtml(option.text || 'Option')}</label>`).join('')}
-                      </div>
-                    ` : ''}
-                    ${question.type !== 'mcq' ? `<div class="preview-textbox"></div>` : ''}
-                  </div>
-                `).join('')}
-              </div>
+            <div class="qs-add">
+              <button type="button" data-action="add-question-mcq"><i class="fa-solid fa-list-check"></i><b>Multiple choice</b><small>One correct answer, auto-graded</small></button>
+              <button type="button" data-action="add-question-short"><i class="fa-solid fa-font"></i><b>Short answer</b><small>A few words, you grade</small></button>
+              <button type="button" data-action="add-question-essay"><i class="fa-solid fa-align-left"></i><b>Essay</b><small>Long form, you grade</small></button>
             </div>
           </section>
         </div>
-        <aside class="quiz-sidebar">
-          <section class="glass-card quiz-side-card">
-            <div class="section-header compact">
-              <div>
-                <h4>Publishing</h4>
-                <p>Save drafts, publish now or archive later.</p>
-              </div>
-              <span class="badge-pill soft">Step 5</span>
-            </div>
-            <div class="stacked-actions">
-              <button class="secondary-btn full" data-action="update-draft"><i class="fa-solid fa-pen-to-square"></i> Update draft</button>
-              <button class="secondary-btn full" data-action="archive-quiz"><i class="fa-solid fa-box-archive"></i> Archive</button>
-              <button class="secondary-btn full danger" data-action="delete-quiz"><i class="fa-solid fa-trash"></i> Delete</button>
-            </div>
-            <p class="field-hint" style="margin-top:4px;">Save draft and Publish are always available from the bar at the bottom of the screen.</p>
-            <div class="status-box">
-              <strong>Current status</strong>
-              <p>${escapeHtml(getStatusBadge(state.status || 'draft'))}</p>
-              <small>${currentDraftId ? 'Active draft is synced with your saved quiz.' : 'This quiz is still being composed locally.'}</small>
-            </div>
+
+        <aside class="qs-side">
+          <section class="qs-card quiz-side-card qs-sticky">
+            <h4>Readiness</h4>
+            <div id="qsReadiness">${renderReadiness(state)}</div>
           </section>
-          <section class="glass-card quiz-side-card">
-            <h4>Quick tips</h4>
-            <ul class="tips-list">
-              <li>Keep questions concise and focused.</li>
-              <li>Set a clear open and close date for pacing.</li>
-              <li>Publish to one or many groups from your institution.</li>
-            </ul>
+          <section class="qs-card quiz-side-card">
+            <h4>Manage</h4>
+            <div class="qs-manage">
+              ${isLive ? '<button type="button" class="qs-ghost" data-action="unpublish-quiz"><i class="fa-solid fa-eye-slash"></i> Unpublish (back to draft)</button>' : ''}
+              <button type="button" class="qs-ghost" data-action="archive-quiz"><i class="fa-solid fa-box-archive"></i> Archive</button>
+              <button type="button" class="qs-ghost danger" data-action="delete-quiz"><i class="fa-solid fa-trash"></i> Delete quiz</button>
+            </div>
           </section>
         </aside>
       </div>
     </section>
-    <div class="quiz-floating-actions">
-      <button class="primary-btn" data-action="save-draft"><i class="fa-solid fa-floppy-disk"></i> Save draft</button>
-      <button class="secondary-btn" data-action="publish-quiz"><i class="fa-solid fa-paper-plane"></i> Publish</button>
+
+    <div class="quiz-floating-actions qs-dock">
+      <span class="qs-save-state ${saveInfo.cls}" id="qsSaveState"><i></i>${saveInfo.text}</span>
+      <button type="button" class="qs-btn" data-action="save-draft"><i class="fa-solid fa-floppy-disk"></i> Save draft</button>
+      <button type="button" class="qs-btn" data-action="preview-open"><i class="fa-regular fa-eye"></i> Preview</button>
+      <button type="button" class="qs-btn primary" data-action="publish-quiz"><i class="fa-solid fa-paper-plane"></i> ${isLive ? 'Save &amp; republish' : 'Publish'}</button>
+    </div>
+
+    <div class="qs-sheet" id="qsPreview" hidden>
+      <div class="qs-sheet-card" role="dialog" aria-modal="true" aria-label="Quiz preview">
+        <header>
+          <strong>Student preview</strong>
+          <div class="qs-seg small">
+            <button type="button" data-action="preview-device" data-device="desktop" class="${previewDevice === 'desktop' ? 'on' : ''}"><i class="fa-solid fa-desktop"></i></button>
+            <button type="button" data-action="preview-device" data-device="tablet" class="${previewDevice === 'tablet' ? 'on' : ''}"><i class="fa-solid fa-tablet-screen-button"></i></button>
+            <button type="button" data-action="preview-device" data-device="mobile" class="${previewDevice === 'mobile' ? 'on' : ''}"><i class="fa-solid fa-mobile-screen"></i></button>
+          </div>
+          <button type="button" class="qs-icon-btn" data-action="preview-close" aria-label="Close preview"><i class="fa-solid fa-xmark"></i></button>
+        </header>
+        <div class="qs-sheet-body"><div class="qs-device ${previewDevice}" id="qsDevice"></div></div>
+      </div>
     </div>
   `;
 
@@ -746,49 +706,32 @@ function renderBuilderView(container, profile, onSectionChange) {
 }
 
 function renderQuizzesList(container, section, profile, onSectionChange) {
-  const status = section === 'draft-quizzes' ? 'draft' : 'published';
+  const isDraft = section === 'draft-quizzes';
   container.innerHTML = `
-    <section class="quiz-shell">
-      <div class="quiz-hero glass-card">
+    <section class="qs qs-list">
+      <div class="qs-list-head">
         <div>
-          <div class="hero-badge"><i class="fa-solid fa-square-check"></i> ${section === 'draft-quizzes' ? 'Draft quizzing' : 'Published quizzes'}</div>
-          <h3>${section === 'draft-quizzes' ? 'Draft library' : 'Published quiz library'}</h3>
-          <p>Browse, refine, and share your assessment library with the elegant pacing of the lecturer studio.</p>
+          <h2 class="qs-h1">${isDraft ? 'Drafts' : 'Published quizzes'}</h2>
+          <p class="qs-sub">${isDraft ? 'Work in progress. Only you can see these.' : 'Live, closed and archived quizzes, with their results.'}</p>
         </div>
-        <div class="hero-actions">
-          <button class="primary-btn" data-action="open-builder"><i class="fa-solid fa-plus"></i> Create quiz</button>
-          ${section !== 'draft-quizzes' ? '<button class="secondary-btn" data-action="open-drafts"><i class="fa-solid fa-file-lines"></i> Drafts</button>' : '<button class="secondary-btn" data-action="open-published"><i class="fa-solid fa-square-check"></i> Published</button>'}
-        </div>
+        <button type="button" class="qs-btn primary" data-action="open-builder"><i class="fa-solid fa-plus"></i> New quiz</button>
       </div>
-      <div class="glass-card quiz-section">
-        <div class="section-header">
-          <div>
-            <h4>Search and filter</h4>
-            <p>Find the right assessment quickly by title or publication window.</p>
-          </div>
+      <div class="qs-toolbar">
+        <div class="qs-seg">
+          <button type="button" class="${isDraft ? 'on' : ''}" data-action="open-drafts">Drafts</button>
+          <button type="button" class="${isDraft ? '' : 'on'}" data-action="open-published">Published</button>
         </div>
-        <div class="filter-row">
-          <label class="field-group flex">
-            <span>Search</span>
-            <input class="quiz-input" type="search" data-action="quiz-search" placeholder="Search quizzes">
-          </label>
-          <label class="field-group">
-            <span>Status</span>
-            <select class="quiz-input" data-action="quiz-status-filter">
-              <option value="">All</option>
-              <option value="draft">Draft</option>
-              <option value="published">Published</option>
-              <option value="closed">Closed</option>
-              <option value="archived">Archived</option>
-            </select>
-          </label>
-          <label class="field-group">
-            <span>Course group</span>
-            <input class="quiz-input" type="text" data-action="quiz-group-filter" placeholder="Group name">
-          </label>
-        </div>
+        <input class="qs-input" type="search" data-action="quiz-search" placeholder="Search quizzes">
+        <select class="qs-input" data-action="quiz-status-filter" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          <option value="draft">Draft</option>
+          <option value="published">Published</option>
+          <option value="closed">Closed</option>
+          <option value="archived">Archived</option>
+        </select>
+        <input class="qs-input" type="text" data-action="quiz-group-filter" placeholder="Filter by group">
       </div>
-      <div class="quiz-list-grid" data-quiz-list></div>
+      <div class="qs-cards quiz-list-grid" data-quiz-list><div class="qs-skel"></div><div class="qs-skel"></div></div>
     </section>
   `;
 
@@ -814,32 +757,26 @@ function renderListItems(container, section, profile, onSectionChange) {
   });
 
   list.innerHTML = quizzes.length ? quizzes.map((quiz) => `
-    <article class="quiz-card glass-card">
-      <div class="quiz-card-head">
-        <div>
-          <h4>${escapeHtml(quiz.title || 'Untitled quiz')}</h4>
-          <p>${escapeHtml(quiz.description || 'A thoughtful assessment for your course groups.')}</p>
-        </div>
-        <span class="badge-pill soft">${escapeHtml(getStatusBadge(quiz.status))}</span>
+    <article class="quiz-card qs-qcard">
+      <div class="qs-qcard-top">
+        <span class="qs-status ${escapeHtml(quiz.status || 'draft')}">${escapeHtml(getStatusBadge(quiz.status))}</span>
+        <span class="qs-qcard-date">${quiz.close_date ? `Closes ${escapeHtml(formatDateLabel(quiz.close_date))}` : (quiz.open_date ? `Opens ${escapeHtml(formatDateLabel(quiz.open_date))}` : 'No dates set')}</span>
       </div>
-      <div class="quiz-card-meta">
-        <span><i class="fa-solid fa-layer-group"></i> ${escapeHtml(quiz.group_names || 'No groups')}</span>
-        <span><i class="fa-solid fa-question"></i> ${quiz.quiz_questions?.length || 0} questions</span>
-        <span><i class="fa-solid fa-clock"></i> ${quiz.time_limit || 30} mins</span>
+      <h4>${escapeHtml(quiz.title || 'Untitled quiz')}</h4>
+      <p>${escapeHtml(quiz.description || 'No description yet.')}</p>
+      <div class="qs-qcard-meta">
+        <span><i class="fa-solid fa-circle-question"></i> ${plural(quiz.quiz_questions?.length || 0, 'question')}</span>
+        <span><i class="fa-regular fa-clock"></i> ${quiz.time_limit || 30} min</span>
+        <span><i class="fa-solid fa-users"></i> ${escapeHtml(quiz.group_names || 'No groups')}</span>
       </div>
-      <div class="quiz-card-meta">
-        <span><i class="fa-solid fa-door-open"></i> ${formatDateLabel(quiz.open_date)}</span>
-        <span><i class="fa-solid fa-door-closed"></i> ${formatDateLabel(quiz.close_date)}</span>
-      </div>
-      <div class="quiz-card-actions">
-        <button class="secondary-btn small" data-action="view-quiz" data-id="${quiz.id}">View</button>
-        <button class="secondary-btn small" data-action="edit-quiz" data-id="${quiz.id}">Edit</button>
-        <button class="secondary-btn small" data-action="duplicate-quiz" data-id="${quiz.id}">Duplicate</button>
-        ${quiz.status === 'archived' ? '' : `<button class="secondary-btn small" data-action="archive-quiz" data-id="${quiz.id}">Archive</button>`}
-        <button class="secondary-btn small danger" data-action="delete-quiz" data-id="${quiz.id}">Delete</button>
+      <div class="qs-qcard-actions">
+        <button type="button" class="qs-btn primary small" data-action="edit-quiz" data-id="${quiz.id}"><i class="fa-solid fa-pen"></i> Edit</button>
+        <button type="button" class="qs-btn small" data-action="duplicate-quiz" data-id="${quiz.id}"><i class="fa-regular fa-copy"></i> Duplicate</button>
+        ${quiz.status === 'archived' ? '' : `<button type="button" class="qs-icon-btn" data-action="archive-quiz" data-id="${quiz.id}" aria-label="Archive" title="Archive"><i class="fa-solid fa-box-archive"></i></button>`}
+        <button type="button" class="qs-icon-btn danger" data-action="delete-quiz" data-id="${quiz.id}" aria-label="Delete" title="Delete"><i class="fa-solid fa-trash"></i></button>
       </div>
     </article>
-  `).join('') : '<div class="empty-state-card">No quizzes match the current filters yet.</div>';
+  `).join('') : `<div class="qs-empty-card"><i class="fa-regular fa-folder-open"></i><strong>No quizzes here yet</strong><span>${listCache.length ? 'Nothing matches your filters.' : 'Create one and it will show up here.'}</span></div>`;
 
   bindQuizCardEvents(container, section, profile, onSectionChange);
 }
@@ -959,9 +896,21 @@ function focusNewestQuestion(container, index) {
   });
 }
 
+// Keeps the checklist and the save indicator live while typing, without
+// re-rendering the form (which would steal focus mid-word).
+function refreshAside(container) {
+  if (!quizState) return;
+  const ready = container.querySelector('#qsReadiness');
+  if (ready) ready.innerHTML = renderReadiness(quizState);
+  const info = saveStateLabel(quizState);
+  const chip = container.querySelector('#qsSaveState');
+  if (chip) { chip.className = `qs-save-state ${info.cls}`; chip.innerHTML = `<i></i>${info.text}`; }
+}
+
 function bindBuilderEvents(container, profile, onSectionChange) {
+  const isEdit = (patch) => Object.keys(patch).some((k) => k !== 'visibilityFilter' && k !== 'searchTerm');
   const setState = (patch) => {
-    quizState = { ...quizState, ...patch };
+    quizState = { ...quizState, ...patch, ...(isEdit(patch) ? { __dirty: true } : {}) };
     renderBuilderView(container, profile, onSectionChange);
   };
 
@@ -970,7 +919,8 @@ function bindBuilderEvents(container, profile, onSectionChange) {
   // destroys focus mid-word (which read as "the page refreshing").
   // This just keeps quizState in sync without touching the DOM.
   const mutateState = (patch) => {
-    quizState = { ...quizState, ...patch };
+    quizState = { ...quizState, ...patch, ...(isEdit(patch) ? { __dirty: true } : {}) };
+    refreshAside(container);
   };
 
   container.querySelectorAll('[data-action]').forEach((element) => {
@@ -981,6 +931,7 @@ function bindBuilderEvents(container, profile, onSectionChange) {
         element.disabled = true;
         try {
           await saveQuiz(quizState, profile, false);
+          refreshAside(container);
           element.innerHTML = '<i class="fa-solid fa-check"></i> Saved';
           setTimeout(() => {
             if (element) element.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> Save draft';
@@ -1089,16 +1040,65 @@ function bindBuilderEvents(container, profile, onSectionChange) {
       element.addEventListener('click', () => onSectionChange('draft-quizzes'));
     }
 
-    if (action === 'preview-desktop') {
-      element.addEventListener('click', () => { currentPreviewMode = 'desktop'; renderBuilderView(container, profile, onSectionChange); });
+    if (action === 'preview-open') {
+      element.addEventListener('click', () => {
+        const sheet = container.querySelector('#qsPreview');
+        const device = container.querySelector('#qsDevice');
+        if (!sheet || !device) return;
+        device.innerHTML = renderPreviewBody(quizState);
+        sheet.hidden = false;
+        sheet.querySelector('[data-action="preview-close"]')?.focus();
+      });
     }
-
-    if (action === 'preview-tablet') {
-      element.addEventListener('click', () => { currentPreviewMode = 'tablet'; renderBuilderView(container, profile, onSectionChange); });
+    if (action === 'preview-close') {
+      element.addEventListener('click', () => {
+        const sheet = container.querySelector('#qsPreview');
+        if (sheet) sheet.hidden = true;
+      });
     }
-
-    if (action === 'preview-mobile') {
-      element.addEventListener('click', () => { currentPreviewMode = 'mobile'; renderBuilderView(container, profile, onSectionChange); });
+    if (action === 'preview-device') {
+      element.addEventListener('click', () => {
+        previewDevice = element.dataset.device;
+        const device = container.querySelector('#qsDevice');
+        if (device) device.className = `qs-device ${previewDevice}`;
+        container.querySelectorAll('[data-action="preview-device"]').forEach((b) => b.classList.toggle('on', b === element));
+      });
+    }
+    if (action === 'unpublish-quiz') {
+      element.addEventListener('click', async () => {
+        if (!currentDraftId) return;
+        const confirmed = await showLecturerConfirm(
+          'Unpublish this quiz?',
+          'It goes back to your drafts and students can no longer open it. Their earlier attempts are kept.',
+          { confirmText: 'Unpublish', danger: true }
+        );
+        if (!confirmed) return;
+        try {
+          await setQuizStatus(currentDraftId, 'draft', { published_at: null, closed_at: null });
+          loadedStatus = 'draft';
+          quizState = { ...quizState, status: 'draft' };
+          showLecturerNotice('Quiz unpublished', 'It is a draft again.', 'success');
+          renderBuilderView(container, profile, onSectionChange);
+        } catch (error) {
+          console.error(error);
+          showLecturerNotice('Could not unpublish', error?.message || 'Something went wrong. Please try again.', 'error');
+        }
+      });
+    }
+    if (action === 'toggle-question') {
+      element.addEventListener('click', (event) => {
+        if (event.target.closest('.qs-icon-btn')) return;
+        const card = element.closest('.qs-q');
+        if (!card) return;
+        const open = card.classList.toggle('open');
+        if (open) expandedQuestions.add(card.dataset.qid); else expandedQuestions.delete(card.dataset.qid);
+      });
+    }
+    if (action === 'quiz-type-set') {
+      element.addEventListener('click', () => setState({ quiz_type: element.dataset.value }));
+    }
+    if (action === 'group-visibility-set') {
+      element.addEventListener('click', () => setState({ visibilityFilter: element.dataset.value }));
     }
 
     if (action === 'quiz-title') {
@@ -1109,9 +1109,6 @@ function bindBuilderEvents(container, profile, onSectionChange) {
     }
     if (action === 'quiz-instructions') {
       element.addEventListener('input', (event) => mutateState({ instructions: event.target.value }));
-    }
-    if (action === 'quiz-type') {
-      element.addEventListener('change', (event) => setState({ quiz_type: event.target.value }));
     }
     if (action === 'quiz-time-limit') {
       element.addEventListener('input', (event) => mutateState({ time_limit: Number(event.target.value || 0) }));
@@ -1134,9 +1131,6 @@ function bindBuilderEvents(container, profile, onSectionChange) {
     if (action === 'quiz-status') {
       element.addEventListener('change', (event) => setState({ status: event.target.value }));
     }
-    if (action === 'group-visibility-filter') {
-      element.addEventListener('change', (event) => setState({ visibilityFilter: event.target.value }));
-    }
     if (action === 'group-search-filter') {
       element.addEventListener('input', (event) => mutateState({ searchTerm: event.target.value }));
     }
@@ -1149,23 +1143,12 @@ function bindBuilderEvents(container, profile, onSectionChange) {
       });
     }
 
-    if (action === 'add-question-mcq') {
+    if (action === 'add-question-mcq' || action === 'add-question-short' || action === 'add-question-essay') {
       element.addEventListener('click', () => {
-        const questions = [...(quizState.questions || []), createEmptyQuestion('mcq')];
-        setState({ questions });
-        focusNewestQuestion(container, questions.length - 1);
-      });
-    }
-    if (action === 'add-question-short') {
-      element.addEventListener('click', () => {
-        const questions = [...(quizState.questions || []), createEmptyQuestion('short_answer')];
-        setState({ questions });
-        focusNewestQuestion(container, questions.length - 1);
-      });
-    }
-    if (action === 'add-question-essay') {
-      element.addEventListener('click', () => {
-        const questions = [...(quizState.questions || []), createEmptyQuestion('essay')];
+        const type = action === 'add-question-mcq' ? 'mcq' : action === 'add-question-short' ? 'short_answer' : 'essay';
+        const fresh = createEmptyQuestion(type);
+        const questions = [...(quizState.questions || []), fresh];
+        expandedQuestions.add(fresh.id);
         setState({ questions });
         focusNewestQuestion(container, questions.length - 1);
       });
@@ -1309,17 +1292,32 @@ function bindBuilderEvents(container, profile, onSectionChange) {
     }
   });
 
-  container.querySelectorAll('.question-card').forEach((card) => {
+  // Drag and drop. Cards and options each use their own drag "kind" so that
+  // dropping an option can never be mistaken for reordering a question (the
+  // events bubble), and a card is only draggable while its grip is held, so
+  // selecting text inside a field still works.
+  container.querySelectorAll('.qs-q').forEach((card) => {
+    const grip = card.querySelector('.qs-q-grip');
+    if (grip) grip.addEventListener('mousedown', () => { card.draggable = true; });
     card.addEventListener('dragstart', (event) => {
+      if (event.target !== card) return;
+      dragKind = 'question';
       event.dataTransfer.setData('text/plain', card.dataset.questionIndex);
       card.classList.add('dragging');
     });
-    card.addEventListener('dragend', () => card.classList.remove('dragging'));
-    card.addEventListener('dragover', (event) => event.preventDefault());
+    card.addEventListener('dragend', (event) => {
+      if (event.target !== card) return;
+      card.draggable = false;
+      card.classList.remove('dragging');
+      dragKind = null;
+    });
+    card.addEventListener('dragover', (event) => { if (dragKind === 'question') event.preventDefault(); });
     card.addEventListener('drop', (event) => {
+      if (dragKind !== 'question') return;
       event.preventDefault();
       const fromIndex = Number(event.dataTransfer.getData('text/plain'));
       const toIndex = Number(card.dataset.questionIndex);
+      dragKind = null;
       if (Number.isNaN(fromIndex) || Number.isNaN(toIndex) || fromIndex === toIndex) return;
       const questions = [...quizState.questions];
       const [moved] = questions.splice(fromIndex, 1);
@@ -1328,15 +1326,27 @@ function bindBuilderEvents(container, profile, onSectionChange) {
     });
   });
 
-  container.querySelectorAll('.option-row').forEach((row) => {
+  container.querySelectorAll('.qs-option').forEach((row) => {
+    const grip = row.querySelector('.qs-grip');
+    if (grip) grip.addEventListener('mousedown', () => { row.draggable = true; });
     row.addEventListener('dragstart', (event) => {
+      event.stopPropagation();
+      dragKind = 'option';
       event.dataTransfer.setData('text/plain', `${row.dataset.optionIndex}`);
       row.classList.add('dragging');
     });
-    row.addEventListener('dragend', () => row.classList.remove('dragging'));
-    row.addEventListener('dragover', (event) => event.preventDefault());
+    row.addEventListener('dragend', (event) => {
+      event.stopPropagation();
+      row.draggable = false;
+      row.classList.remove('dragging');
+      dragKind = null;
+    });
+    row.addEventListener('dragover', (event) => { if (dragKind === 'option') { event.preventDefault(); event.stopPropagation(); } });
     row.addEventListener('drop', (event) => {
+      if (dragKind !== 'option') return;
       event.preventDefault();
+      event.stopPropagation();
+      dragKind = null;
       const index = Number(row.closest('[data-question-index]').dataset.questionIndex);
       const fromOptionIndex = Number(event.dataTransfer.getData('text/plain'));
       const toOptionIndex = Number(row.dataset.optionIndex);
