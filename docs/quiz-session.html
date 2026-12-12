@@ -32,14 +32,14 @@
     <section id="confirmScreen" class="hidden">
         <div class="confirm-card animate-fade-in">
             <div class="confirm-header">
-                <div class="confirm-icon">📚</div>
+                <div class="confirm-eyebrow">Quiz</div>
                 <h1 id="confirmQuizName">Quiz</h1>
-                <p class="sub">Review the details, then confirm your information to begin.</p>
+                <p class="sub">Check the details, confirm who you are, and begin when you're ready.</p>
             </div>
 
             <div class="confirm-detail-grid" id="confirmDetailGrid"></div>
 
-            <div class="confirm-divider"><span>Your information</span></div>
+            <div class="confirm-divider">Your information</div>
 
             <div class="field-group">
                 <label class="field-label" for="fullNameInput">Full Name</label>
@@ -54,7 +54,7 @@
                 <input class="field-input" id="levelInput" type="text" placeholder="e.g. Level 300" aria-required="true">
             </div>
 
-            <button class="confirm-btn" id="confirmStartBtn" disabled>Begin Quiz</button>
+            <button class="confirm-btn" id="confirmStartBtn" disabled>Begin quiz</button>
         </div>
     </section>
 
@@ -62,7 +62,7 @@
     <section id="sessionScreen" class="hidden">
         <div class="session-topbar">
             <button class="exit-btn" id="exitBtn" aria-label="Exit quiz">
-                <i class="fas fa-arrow-left"></i> <span class="exit-label">Exit</span>
+                <i class="fas fa-chevron-left"></i> <span class="exit-label">Exit</span>
             </button>
 
             <div class="topbar-center">
@@ -71,19 +71,13 @@
             </div>
 
             <div class="topbar-right">
-                <span class="autosave-status" id="autosaveStatus"><i class="fas fa-check"></i> Saved</span>
-                <div class="progress-ring-wrap" id="progressRingWrap" title="Progress">
-                    <svg viewBox="0 0 44 44" class="progress-ring">
-                        <circle class="ring-track" cx="22" cy="22" r="19"></circle>
-                        <circle class="ring-fill" id="ringFill" cx="22" cy="22" r="19"></circle>
-                    </svg>
-                    <span class="ring-label" id="ringLabel">0%</span>
-                </div>
+                <span class="autosave-status" id="autosaveStatus"><span class="dot"></span><span>Saved</span></span>
                 <div class="timer-pill" id="timerPill"><i class="fas fa-clock"></i><span id="timerText">--:--</span></div>
                 <button class="sidebar-toggle-btn" id="sidebarToggleBtn" aria-label="Toggle question navigator">
                     <i class="fas fa-list-ol"></i>
                 </button>
             </div>
+            <div class="session-progress" aria-hidden="true"><span id="progressBar"></span></div>
         </div>
 
         <div class="realtime-banner hidden" id="realtimeBanner">
@@ -95,6 +89,7 @@
             <aside class="navigator-sidebar" id="navigatorSidebar">
                 <div class="navigator-stats" id="navigatorStats"></div>
                 <div class="navigator-grid" id="navigatorGrid"></div>
+                <div class="nav-legend">Use <kbd>←</kbd> <kbd>→</kbd> to move, <kbd>A</kbd>–<kbd>D</kbd> to choose.</div>
             </aside>
             <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
 
@@ -102,23 +97,26 @@
         </div>
 
         <div class="session-bottombar">
-            <button class="nav-btn" id="prevBtn"><i class="fas fa-arrow-left"></i> <span class="nav-btn-label">Prev</span></button>
-            <button class="flag-btn" id="flagBtn"><i class="fa-regular fa-star"></i> <span class="flag-btn-label">Flag for Review</span></button>
-            <button class="submit-btn" id="submitBtn"><i class="fas fa-paper-plane"></i> <span class="submit-btn-label">Submit Quiz</span></button>
-            <button class="nav-btn" id="nextBtn"><span class="nav-btn-label">Next</span> <i class="fas fa-arrow-right"></i></button>
+            <div class="bottom-group">
+                <button class="nav-btn" id="prevBtn"><i class="fas fa-arrow-left"></i> <span class="nav-btn-label">Back</span></button>
+                <button class="flag-btn" id="flagBtn"><i class="fa-regular fa-flag"></i> <span class="flag-btn-label">Flag</span></button>
+            </div>
+            <div class="bottom-group">
+                <button class="submit-btn" id="submitBtn"><i class="fas fa-paper-plane"></i> <span class="submit-btn-label">Submit</span></button>
+                <button class="nav-btn" id="nextBtn"><span class="nav-btn-label">Next</span> <i class="fas fa-arrow-right"></i></button>
+            </div>
         </div>
     </section>
 
     <!-- Part 8: Submission confirmation modal -->
     <div class="modal-overlay hidden" id="submitModal">
         <div class="modal-card">
-            <h2>Submit Quiz?</h2>
-            <p>Once submitted, you can't change your answers.</p>
+            <h2>Submit quiz?</h2>
+            <p>Once you submit, you can't change your answers.</p>
             <div class="modal-stats">
                 <div class="modal-stat"><div class="num" id="modalAnswered">0</div><div class="label">Answered</div></div>
                 <div class="modal-stat"><div class="num" id="modalUnanswered">0</div><div class="label">Unanswered</div></div>
                 <div class="modal-stat"><div class="num" id="modalTimeLeft">--:--</div><div class="label">Time Left</div></div>
-                <div class="modal-stat"><div class="num" id="modalIntegrityEvents">0</div><div class="label">Integrity Events</div></div>
             </div>
             <div class="modal-actions">
                 <button class="modal-cancel" id="modalCancelBtn">Keep Going</button>

@@ -36,10 +36,10 @@ function cacheEls() {
         'loadingScreen', 'accessDeniedScreen', 'deniedTitle', 'deniedMessage', 'deniedReturnBtn',
         'confirmScreen', 'confirmQuizName', 'confirmDetailGrid', 'fullNameInput', 'indexNumberInput', 'levelInput', 'confirmStartBtn',
         'sessionScreen', 'exitBtn', 'topbarQuizName', 'questionCounter', 'autosaveStatus',
-        'ringFill', 'ringLabel', 'timerPill', 'timerText', 'sidebarToggleBtn',
+        'progressBar', 'timerPill', 'timerText', 'sidebarToggleBtn',
         'navigatorSidebar', 'navigatorStats', 'navigatorGrid', 'sidebarBackdrop', 'questionArea',
         'prevBtn', 'nextBtn', 'flagBtn', 'submitBtn',
-        'submitModal', 'modalAnswered', 'modalUnanswered', 'modalTimeLeft', 'modalIntegrityEvents', 'modalCancelBtn', 'modalConfirmBtn',
+        'submitModal', 'modalAnswered', 'modalUnanswered', 'modalTimeLeft', 'modalCancelBtn', 'modalConfirmBtn',
         'processingScreen', 'processingText',
         'realtimeBanner', 'realtimeBannerText'
     ].forEach(id => els[id] = document.getElementById(id));
@@ -420,23 +420,19 @@ function renderNavigatorStats() {
     const stats = computeStats();
     els.navigatorStats.innerHTML = `
         <div class="nav-stat answered"><div class="ns-value">${stats.answered}</div><div class="ns-label">Answered</div></div>
-        <div class="nav-stat"><div class="ns-value">${stats.remaining}</div><div class="ns-label">Remaining</div></div>
+        <div class="nav-stat"><div class="ns-value">${stats.remaining}</div><div class="ns-label">Left</div></div>
         <div class="nav-stat flagged"><div class="ns-value">${stats.flagged}</div><div class="ns-label">Flagged</div></div>
-        <div class="nav-stat"><div class="ns-value">${stats.pct}%</div><div class="ns-label">Complete</div></div>
     `;
     updateProgressRing(stats.pct);
 }
 
 function updateProgressRing(pct) {
-    const circumference = 119.4;
-    const offset = circumference - (circumference * pct) / 100;
-    els.ringFill.style.strokeDashoffset = offset;
-    els.ringLabel.textContent = `${pct}%`;
+    if (els.progressBar) els.progressBar.style.width = `${pct}%`;
 }
 
 function renderNavigatorGrid() {
     els.navigatorGrid.innerHTML = questions.map((q, i) => `
-        <div class="nav-dot ${isAnswered(q.id) ? 'answered' : ''} ${i === currentIndex ? 'current' : ''} ${answers[q.id]?.flagged ? 'flagged' : ''}" data-index="${i}">
+        <div class="nav-dot ${isAnswered(q.id) ? 'answered' : ''} ${i === currentIndex ? 'current' : ''} ${answers[q.id]?.flagged ? 'flagged' : ''}" data-index="${i}" role="button" tabindex="0" aria-label="Question ${i + 1}${isAnswered(q.id) ? ', answered' : ''}${answers[q.id]?.flagged ? ', flagged' : ''}">
             ${i + 1}
         </div>`).join('');
 
@@ -455,12 +451,12 @@ function renderQuestion(index) {
     els.questionCounter.textContent = `Question ${currentIndex + 1} of ${questions.length}`;
     els.prevBtn.disabled = currentIndex === 0;
     els.nextBtn.innerHTML = currentIndex === questions.length - 1
-        ? '<span class="nav-btn-label">Review</span>'
+        ? '<span class="nav-btn-label">Review</span> <i class="fas fa-check"></i>'
         : '<span class="nav-btn-label">Next</span> <i class="fas fa-arrow-right"></i>';
     els.flagBtn.classList.toggle('flagged', !!saved.flagged);
     els.flagBtn.innerHTML = saved.flagged
-        ? '<i class="fa-solid fa-star"></i> <span class="flag-btn-label">Flagged</span>'
-        : '<i class="fa-regular fa-star"></i> <span class="flag-btn-label">Flag for Review</span>';
+        ? '<i class="fa-solid fa-flag"></i> <span class="flag-btn-label">Flagged</span>'
+        : '<i class="fa-regular fa-flag"></i> <span class="flag-btn-label">Flag</span>';
 
     let bodyHtml = '';
     switch (q.question_type) {
@@ -469,6 +465,7 @@ function renderQuestion(index) {
                 <div class="option-card ${saved.selected_option === i ? 'selected' : ''}" data-option="${i}" role="radio" tabindex="0" aria-checked="${saved.selected_option === i}">
                     <div class="option-radio"></div>
                     <div class="option-text">${escapeHtml(opt.text || `Option ${i + 1}`)}</div>
+                    <span class="option-key" aria-hidden="true">${String.fromCharCode(65 + i)}</span>
                 </div>`).join('')}</div>`;
             break;
         case 'true_false':
@@ -478,23 +475,23 @@ function renderQuestion(index) {
             </div>`;
             break;
         case 'short_answer': {
-            const limit = q.character_limit || 200;
+            const limit = limitFor(q);
             const text = saved.answer_text || '';
             bodyHtml = `
-                <input class="short-answer-input" id="shortAnswerInput" type="text" maxlength="${limit}"
-                    placeholder="Type your answer" value="${escapeHtml(text)}" aria-label="Your answer">
-                <div class="short-answer-counter" id="shortAnswerCounter">${text.length} / ${limit} characters</div>`;
+                <textarea class="short-answer-input" id="shortAnswerInput" rows="2" maxlength="${limit}"
+                    placeholder="Type your answer" aria-label="Your answer">${escapeHtml(text)}</textarea>
+                <div class="short-answer-counter"><span id="shortAnswerCounter">${counterText(text.length, limit)}</span></div>`;
             break;
         }
         case 'essay':
         default: {
-            const limit = q.character_limit || 2000;
+            const limit = limitFor(q);
             const text = saved.answer_text || '';
             bodyHtml = `
-                <textarea class="essay-textarea" id="essayInput" aria-label="Your answer" placeholder="Write your answer here...">${escapeHtml(text)}</textarea>
+                <textarea class="essay-textarea" id="essayInput" maxlength="${limit}" aria-label="Your answer" placeholder="Write your answer here\u2026">${escapeHtml(text)}</textarea>
                 <div class="essay-counters">
                     <span id="wordCount">${countWords(text)} words</span>
-                    <span id="charCount">${text.length} / ${limit} characters</span>
+                    <span id="charCount">${counterText(text.length, limit)}</span>
                 </div>`;
             break;
         }
@@ -516,21 +513,43 @@ function renderQuestion(index) {
     closeMobileSidebar();
 }
 
+const LIMIT_MIN = 50, LIMIT_MAX = 100000;
+function limitFor(q) {
+    const fallback = q.question_type === 'short_answer' ? 1000 : 10000;
+    const n = Math.round(Number(q.character_limit));
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    return Math.min(LIMIT_MAX, Math.max(LIMIT_MIN, n));
+}
+function fmt(n) { return Number(n).toLocaleString('en'); }
+function counterText(len, limit) {
+    return `${fmt(len)} / ${fmt(limit)} characters`;
+}
+function paintCounter(el, len, limit) {
+    if (!el) return;
+    el.textContent = counterText(len, limit);
+    el.classList.toggle('counter-max', len >= limit);
+    el.classList.toggle('counter-near', len < limit && len >= limit * 0.9);
+}
+function autoGrow(el) {
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight + 2, 420) + 'px';
+}
+
 function countWords(text) {
     return text.trim() ? text.trim().split(/\s+/).length : 0;
 }
 
-function markSaving() {
-    els.autosaveStatus.classList.add('saving');
-    els.autosaveStatus.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> <span>Saving&hellip;</span>';
+function setSaveState(state, text) {
+    const el = els.autosaveStatus;
+    if (!el) return;
+    el.classList.toggle('saving', state === 'saving');
+    el.classList.toggle('error', state === 'error');
+    el.innerHTML = `<span class="dot"></span><span>${text}</span>`;
 }
-function markSaved() {
-    els.autosaveStatus.classList.remove('saving');
-    els.autosaveStatus.innerHTML = '<i class="fas fa-check"></i> <span>Saved just now</span>';
-    els.autosaveStatus.classList.remove('pulse');
-    void els.autosaveStatus.offsetWidth;
-    els.autosaveStatus.classList.add('pulse');
-}
+let pendingSaves = 0;
+function markSaving() { pendingSaves += 1; setSaveState('saving', 'Saving&hellip;'); }
+function markSaved() { pendingSaves = Math.max(0, pendingSaves - 1); if (!pendingSaves) setSaveState('saved', 'Saved'); }
+function markSaveFailed() { pendingSaves = Math.max(0, pendingSaves - 1); setSaveState('error', 'Saved on this device only'); }
 
 function wireQuestionInputs(q) {
     const selectOption = (index) => {
@@ -561,20 +580,28 @@ function wireQuestionInputs(q) {
     } else if (q.question_type === 'short_answer') {
         const input = document.getElementById('shortAnswerInput');
         const counter = document.getElementById('shortAnswerCounter');
-        const limit = q.character_limit || 200;
+        const limit = limitFor(q);
+        paintCounter(counter, input.value.length, limit);
+        autoGrow(input);
         input.addEventListener('input', () => {
-            answers[q.id] = { ...(answers[q.id] || {}), selected_option: null, answer_text: input.value };
-            counter.textContent = `${input.value.length} / ${limit} characters`;
+            let value = input.value.replace(/\r?\n/g, ' ');
+            if (value.length > limit) value = value.slice(0, limit);
+            if (value !== input.value) input.value = value;
+            paintCounter(counter, value.length, limit);
+            autoGrow(input);
+            answers[q.id] = { ...(answers[q.id] || {}), selected_option: null, answer_text: value };
             saveLocal();
             renderNavigatorGrid();
             renderNavigatorStats();
             debounceSave(q.id);
         });
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
     } else {
         const textarea = document.getElementById('essayInput');
         const wordCountEl = document.getElementById('wordCount');
         const charCountEl = document.getElementById('charCount');
-        const limit = q.character_limit || 2000;
+        const limit = limitFor(q);
+        paintCounter(charCountEl, textarea.value.length, limit);
 
         textarea.addEventListener('input', () => {
             let value = textarea.value;
@@ -582,8 +609,8 @@ function wireQuestionInputs(q) {
                 value = value.slice(0, limit);
                 textarea.value = value;
             }
-            wordCountEl.textContent = `${countWords(value)} words`;
-            charCountEl.textContent = `${value.length} / ${limit} characters`;
+            wordCountEl.textContent = `${fmt(countWords(value))} words`;
+            paintCounter(charCountEl, value.length, limit);
             answers[q.id] = { ...(answers[q.id] || {}), selected_option: null, answer_text: value };
             saveLocal();
             renderNavigatorGrid();
@@ -626,7 +653,7 @@ async function saveAnswerToServer(questionId) {
     if (!a) return;
     markSaving();
     try {
-        await supabase.from('quiz_answers').upsert({
+        const { error } = await supabase.from('quiz_answers').upsert({
             attempt_id: attempt.id,
             question_id: questionId,
             selected_option: a.selected_option ?? null,
@@ -636,11 +663,11 @@ async function saveAnswerToServer(questionId) {
             character_count: a.answer_text ? a.answer_text.length : null,
             updated_at: new Date().toISOString()
         }, { onConflict: 'attempt_id,question_id' });
+        if (error) throw error;
         markSaved();
     } catch (e) {
         console.error('Autosave failed (kept in local backup):', e);
-        els.autosaveStatus.classList.remove('saving');
-        els.autosaveStatus.innerHTML = '<i class="fas fa-triangle-exclamation"></i> <span>Saved locally</span>';
+        markSaveFailed();
     }
 }
 
@@ -663,12 +690,12 @@ function startAutosave() {
                 };
             });
             try {
-                await supabase.from('quiz_answers').upsert(rows, { onConflict: 'attempt_id,question_id' });
+                const { error } = await supabase.from('quiz_answers').upsert(rows, { onConflict: 'attempt_id,question_id' });
+                if (error) throw error;
                 markSaved();
             } catch (e) {
                 console.error('Autosave failed (kept in local backup):', e);
-                els.autosaveStatus.classList.remove('saving');
-                els.autosaveStatus.innerHTML = '<i class="fas fa-triangle-exclamation"></i> <span>Saved locally</span>';
+                markSaveFailed();
             }
         }
         try {
@@ -703,18 +730,18 @@ function handleReconnect() {
 // Timer
 // ------------------------------------------------------------
 function startTimer() {
+    // Deadline-based: browsers throttle timers in background tabs, so a plain
+    // decrement would drift. Always derive the remaining time from the clock.
+    const deadline = Date.now() + timeRemaining * 1000;
     updateTimerDisplay();
     timerInterval = setInterval(() => {
-        timeRemaining -= 1;
+        timeRemaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        updateTimerDisplay();
         if (timeRemaining <= 0) {
-            timeRemaining = 0;
-            updateTimerDisplay();
             clearInterval(timerInterval);
             submitQuiz(true);
-            return;
         }
-        updateTimerDisplay();
-    }, 1000);
+    }, 500);
 }
 
 function updateTimerDisplay() {
@@ -860,7 +887,29 @@ function closeMobileSidebar() {
 // ------------------------------------------------------------
 // Part 8: Submission
 // ------------------------------------------------------------
+function wireKeyboardShortcuts() {
+    document.addEventListener('keydown', (e) => {
+        if (els.sessionScreen.classList.contains('hidden')) return;
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (!els.submitModal.classList.contains('hidden') || document.querySelector('.modal-overlay:not(.hidden):not(#submitModal)')) return;
+        const tag = (e.target.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea') return;
+        const q = questions[currentIndex];
+        if (e.key === 'ArrowRight') { els.nextBtn.click(); }
+        else if (e.key === 'ArrowLeft') { if (!els.prevBtn.disabled) els.prevBtn.click(); }
+        else if (q && (q.question_type === 'mcq' || q.question_type === 'true_false')) {
+            const k = e.key.toLowerCase();
+            let idx = -1;
+            if (/^[a-z]$/.test(k)) idx = k.charCodeAt(0) - 97;
+            else if (/^[1-9]$/.test(k)) idx = Number(k) - 1;
+            const target = els.questionArea.querySelector(`[data-option="${idx}"]`);
+            if (target) { e.preventDefault(); target.click(); }
+        }
+    });
+}
+
 function wireGlobalEvents() {
+    wireKeyboardShortcuts();
     els.prevBtn.addEventListener('click', () => renderQuestion(currentIndex - 1));
     els.nextBtn.addEventListener('click', () => {
         if (currentIndex === questions.length - 1) {
@@ -926,7 +975,6 @@ function openSubmitModal() {
     els.modalAnswered.textContent = stats.answered;
     els.modalUnanswered.textContent = stats.remaining;
     els.modalTimeLeft.textContent = els.timerText.textContent;
-    els.modalIntegrityEvents.textContent = integrityEventCount;
     show(els.submitModal);
 }
 
@@ -1025,8 +1073,7 @@ async function submitQuiz(autoSubmitted) {
         startAutosave();
         window.addEventListener('beforeunload', flushOnUnload);
         window.addEventListener('online', handleReconnect);
-        els.autosaveStatus.classList.remove('saving');
-        els.autosaveStatus.innerHTML = '<i class="fas fa-triangle-exclamation"></i> <span>Submit failed — not saved. Check your connection and press Submit again.</span>';
+        setSaveState('error', 'Submit failed. Check your connection and press Submit again.');
         return;
     }
 
