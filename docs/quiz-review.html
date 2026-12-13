@@ -251,11 +251,16 @@
 
         async function renderReviewScreen(quiz, attempt, badgeOverride) {
             const [{ data: questions }, { data: rawAnswers }] = await Promise.all([
-                supabase.from('quiz_questions').select('id, question_order, question_type, prompt, points, options, correct_option, explanation').eq('quiz_id', quiz.id).order('question_order', { ascending: true }),
+                supabase.rpc('quiz_review_questions', { p_attempt_id: attempt?.id || null }),
                 attempt
                     ? supabase.from('quiz_answers').select('question_id, selected_option, answer_text, points_awarded, is_correct, feedback').eq('attempt_id', attempt.id)
                     : Promise.resolve({ data: [] })
             ]);
+
+            // The server only returns questions (with the answer key) once this attempt is graded and review is on.
+            if (!questions || !questions.length) {
+                return showError('Review not available', "This review isn't available for this attempt yet.", { quizId: quiz.id, attemptId: attempt?.id || null });
+            }
 
             const answersByQuestion = {};
             (rawAnswers || []).forEach((a) => { answersByQuestion[a.question_id] = a; });

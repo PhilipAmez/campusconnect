@@ -198,8 +198,8 @@ async function validateAccess() {
     const [linksRes, questionsRes, lecturerRes] = await Promise.all([
         supabase.from('quiz_groups').select('group_id').eq('quiz_id', quizId),
         supabase
-            .from('quiz_questions')
-            .select('id, question_order, question_type, prompt, points, character_limit, options, correct_option')
+            .from('quiz_questions_student')
+            .select('id, question_order, question_type, prompt, points, character_limit, options')
             .eq('quiz_id', quizId)
             .order('question_order', { ascending: true }),
         supabase.from('profiles').select('institution, campus, custom_campus, full_name').eq('id', quiz.creator_id).maybeSingle()
@@ -1005,7 +1005,6 @@ async function submitQuiz(autoSubmitted) {
     // even started. Batched into a single upsert call instead.
     const rows = questions.map((q) => {
         const a = answers[q.id];
-        const isObjective = q.question_type === 'mcq' || q.question_type === 'true_false';
         const row = {
             attempt_id: attempt.id,
             question_id: q.id,
@@ -1016,39 +1015,8 @@ async function submitQuiz(autoSubmitted) {
             character_count: a?.answer_text ? a.answer_text.length : null,
             updated_at: new Date().toISOString()
         };
-        if (isObjective) {
-            // Coerced to numbers before comparing: selected_option is set
-            // client-side as a real number, but if the stored column type
-            // ever differs (this table isn't in tracked migration history,
-            // so its exact type can't be guaranteed), a strict === between
-            // a number and a string silently fails — marking a genuinely
-            // correct answer as wrong with no visible error anywhere.
-            const isCorrect = a?.selected_option != null && Number(a.selected_option) === Number(q.correct_option);
-            row.is_correct = a ? isCorrect : false;
-            row.points_awarded = a && isCorrect ? (q.points || 10) : 0;
-        }
         return row;
-    }).filter((row) => answers[row.question_id] || row.is_correct !== undefined);
-
-    let maxScore = 0;
-    questions.forEach(q => { maxScore += q.points || 10; });
-
-    // If every question is objective (mcq/true_false), there's nothing left
-    // for a lecturer to manually grade — the score is already fully known
-    // the moment the quiz is submitted. Previously every quiz sat at
-    // score: null and status: 'submitted' regardless, meaning a student
-    // who answered an all-multiple-choice quiz had to wait on a lecturer
-    // to open it and click "grade" before ever seeing their result — an
-    // unnecessary delay, and a real accuracy gap since the correct score
-    // was already computable instantly.
-    const hasSubjectiveQuestion = questions.some(
-        (q) => q.question_type !== 'mcq' && q.question_type !== 'true_false'
-    );
-    const autoScore = rows.reduce((sum, r) => sum + (r.points_awarded || 0), 0);
-
-    const attemptUpdate = hasSubjectiveQuestion
-        ? { status: 'submitted', score: null }
-        : { status: 'graded', score: autoScore, graded_at: new Date().toISOString() };
+    }).filter((row) => answers[row.question_id]);
 
     // These two writes used to fire in parallel via Promise.allSettled, each
     // succeeding or failing independently. That let the quiz_attempts update
@@ -1077,23 +1045,25 @@ async function submitQuiz(autoSubmitted) {
         return;
     }
 
-    const { data: attemptData, error: attemptError } = await supabase
-        .from('quiz_attempts')
-        .update({
-            ...attemptUpdate,
-            submitted_at: new Date().toISOString(),
-            time_remaining_seconds: timeRemaining,
-            max_score: maxScore
-        })
-        .eq('id', attempt.id)
-        .select()
-        .single();
-
-    if (attemptData) {
-        attempt = attemptData;
-    } else {
-        console.error('Failed to finalize attempt submission:', attemptError);
+    // Grading happens on the server (submit_quiz_attempt): the answer key never
+    // reaches the browser, and score/status can't be set from the client.
+    const { data: result, error: submitError } = await supabase.rpc('submit_quiz_attempt', {
+        p_attempt_id: attempt.id,
+        p_time_remaining: Math.max(0, Math.round(timeRemaining))
+    });
+    if (submitError || !result) {
+        console.error('Failed to finalize attempt submission:', submitError);
+        submitting = false;
+        hide(els.processingScreen);
+        show(els.sessionScreen);
+        startTimer();
+        startAutosave();
+        window.addEventListener('beforeunload', flushOnUnload);
+        window.addEventListener('online', handleReconnect);
+        setSaveState('error', 'Submit failed. Check your connection and press Submit again.');
+        return;
     }
+    attempt = { ...attempt, status: result.status, score: result.score, max_score: result.max_score };
 
     notifyLecturerOfSubmission();
 
