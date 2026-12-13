@@ -230,7 +230,7 @@ async function loadQuizzes() {
 
     // Question counts + max score per quiz
     const { data: questions } = await supabase
-        .from('quiz_questions')
+        .from('quiz_questions_student')
         .select('id, quiz_id, points')
         .in('quiz_id', quizIds);
 
