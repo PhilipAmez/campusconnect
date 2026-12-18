@@ -10,16 +10,16 @@ import { supabase } from './supabaseClient.js';
 // Item #18 of the spec explicitly says not to invent a lecturer paid price
 // unless the project confirms one — the user has since confirmed it: once
 // a lecturer's free year ends, LECTURER_PAID is billed at the exact same
-// rate as a student plan (GHS 6/month or GHS 69.84/year). It's defined here
+// rate as a student plan (GHS 7/month or GHS 81.48/year). It's defined here
 // as its own entry (rather than lecturer code importing PRICING.student
 // directly) so that if PeerLoom ever DOES want the two to diverge, there is
 // exactly one place to change it — no UI component hardcodes a number.
 const _studentPricing = Object.freeze({
-  monthly_price: 6.00,
+  monthly_price: 7.00,
   annual_discount: 0.03, // 3%
   get annual_price() {
     // monthly_price * 12 * (1 - discount), rounded to 2dp — matches the
-    // spec's worked example exactly: 6 * 12 = 72, * 0.97 = 69.84.
+    // spec's worked example exactly: 7 * 12 = 84, * 0.97 = 81.48.
     return Math.round(this.monthly_price * 12 * (1 - this.annual_discount) * 100) / 100;
   },
 });
@@ -158,7 +158,7 @@ export function buildComposerLock({ onReactivate } = {}) {
     <span class="pl-lock-icon">🔒</span>
     <span class="pl-lock-text">
       <strong>PARTICIPATION IS INACTIVE</strong>
-      You can still read this conversation. <span data-pl-activate>Activate</span> your PeerLoom membership for GHS 6/month to participate in your group.
+      You can still read this conversation. <span data-pl-activate>Activate</span> your PeerLoom membership for GHS 7/month to participate in your group.
     </span>
     <button type="button" class="pl-lock-btn" data-pl-activate>Activate Membership</button>
   `;
@@ -179,7 +179,7 @@ export function buildQuizLock({ onReactivate } = {}) {
     <span class="pl-lock-icon">🔒</span>
     <span class="pl-lock-text">
       <strong>QUIZ ACCESS LOCKED</strong>
-      Your group has an available quiz. <span data-pl-activate>Activate</span> your PeerLoom membership to take it. GHS 6/month.
+      Your group has an available quiz. <span data-pl-activate>Activate</span> your PeerLoom membership to take it. GHS 7/month.
     </span>
     <button type="button" class="pl-lock-btn" data-pl-activate>Activate Membership</button>
   `;

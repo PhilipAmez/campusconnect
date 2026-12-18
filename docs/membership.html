@@ -217,7 +217,7 @@
 
     <main class="mem-wrap">
         <div class="mem-hero">
-            <h1><i class="fas fa-sparkles"></i> PeerLoom Membership</h1>
+            <h1><i class="fas fa-wand-magic-sparkles"></i> PeerLoom Membership</h1>
             <p id="heroSubtitle">GHS 6/month or GHS 69.84/year — Save 3%</p>
         </div>
 
@@ -281,7 +281,7 @@
                 <div class="hs-value" id="historyTotalPaid">—</div>
             </div>
             <div class="history-stat">
-                <div class="hs-label">Transactions</div>
+                <div class="hs-label">Payments made</div>
                 <div class="hs-value" id="historyTxnCount">—</div>
             </div>
         </div>
@@ -456,7 +456,7 @@
                 .select('id, amount, currency, status, created_at')
                 .eq('user_id', userId)
                 .order('created_at', { ascending: false })
-                .limit(20);
+                .limit(200);
             if (error) {
                 console.error('membership.html: failed to load payment history —', error.message);
                 listEl.innerHTML = '<div class="history-empty">Couldn\'t load payment history.</div>';
@@ -478,7 +478,7 @@
                 successRows.forEach(p => { byCurrency[p.currency] = (byCurrency[p.currency] || 0) + Number(p.amount); });
                 document.getElementById('historyTotalPaid').textContent = Object.entries(byCurrency)
                     .map(([cur, amt]) => `${cur} ${amt.toFixed(2)}`).join(' + ');
-                document.getElementById('historyTxnCount').textContent = String(data.length);
+                document.getElementById('historyTxnCount').textContent = String(successRows.length);
                 document.getElementById('historyStatRow').style.display = '';
             }
 

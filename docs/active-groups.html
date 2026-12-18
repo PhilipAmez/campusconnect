@@ -2355,25 +2355,39 @@
         await initGlobalTheme({ supabase });
         
         // Initialize the page
+        let initStarted = false;
         async function init() {
+            if (initStarted) return;
+            initStarted = true;
+
             // Check authentication
             const { data: { user } } = await supabase.auth.getUser();
             if (!user) {
                 window.location.href = 'index.html?message=session_expired';
                 return;
             }
-            
             currentUser = user;
-            const context = await getCurrentUserContext(supabase, { force: true });
-            currentUserProfile = context.profile;
-            await initLanguage({ supabase, userId: currentUser.id });
-            await loadUserGroups();
+
+            // Wire every button FIRST. The buttons used to be wired only after the
+            // network loads below finished, so a slow or failing load left Create
+            // Group (and every other button) dead.
             setupEventListeners();
-            updateStats();
-            loadAcademicProgress();
-            loadQuickNotifyBadges();
-            setupSwipeThemeToggle();
-            initializePeerPal();
+
+            const step = async (label, fn) => {
+                try { await fn(); } catch (err) { console.error(`active-groups: ${label} failed`, err); }
+            };
+
+            await step('profile', async () => {
+                const context = await getCurrentUserContext(supabase, { force: true });
+                currentUserProfile = context.profile;
+            });
+            await step('language', () => initLanguage({ supabase, userId: currentUser.id }));
+            await step('groups', loadUserGroups);
+            await step('stats', async () => updateStats());
+            await step('progress', loadAcademicProgress);
+            await step('badges', loadQuickNotifyBadges);
+            await step('swipe', async () => setupSwipeThemeToggle());
+            await step('peerpal', async () => initializePeerPal());
         }
         
         // Load user's groups from Supabase
@@ -3461,7 +3475,14 @@
             peerPal = new PeerPalAI();
         }
         
-        // Initialize
-        document.addEventListener('DOMContentLoaded', init);
+        // Initialize.
+        // This script is a module with a top-level `await` (initGlobalTheme), so by the
+        // time it gets here the page may already have fired DOMContentLoaded. Waiting for
+        // that event then means init() never runs and every button stays dead.
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', init);
+        } else {
+            init();
+        }
     </script></body>
 </html>
