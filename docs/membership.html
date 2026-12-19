@@ -359,6 +359,21 @@
             const trialEndsAt = summary && summary.student_trial_ends_at ? new Date(summary.student_trial_ends_at) : null;
             const onFreeTrial = !active && trialEndsAt && trialEndsAt.getTime() > Date.now();
 
+            // Owner/testing accounts never pay (server-side flag). Prices stay visible below.
+            if (!active && summary && summary.complimentary_access) {
+                slot.innerHTML = `
+                    <div class="status-card">
+                        <div class="status-title"><i class="fas fa-key"></i> Complimentary Access</div>
+                        <div class="status-field-grid">
+                            <div class="status-field"><div class="status-field-label">Current plan</div><div class="status-field-value">Owner / testing account</div></div>
+                            <div class="status-field"><div class="status-field-label">Membership status</div><div class="status-field-value">Active (no payment needed)</div></div>
+                        </div>
+                        <p style="margin-top:10px; font-size:13px; color:var(--text-secondary);">This account never needs to pay. The plans below are what students see, so you can review the pricing.</p>
+                    </div>
+                `;
+                return;
+            }
+
             if (!active && onFreeTrial) {
                 const daysLeft = Math.max(1, Math.ceil((trialEndsAt.getTime() - Date.now()) / (24 * 60 * 60 * 1000)));
                 slot.innerHTML = `
