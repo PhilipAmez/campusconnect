@@ -2513,3 +2513,32 @@ body.dark .rs-rank.good { color: #4ade80; } body.dark .rs-rank.warn { color: #f8
   .rs-compare-row { grid-template-columns: 1fr 48px; } .rs-compare-track { grid-column: 1 / -1; order: 3; } .rs-compare-row small { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .rs-hist-bar, .rs-modal-card { animation: none; } .rs-report-btn, .rs-format, .rs-hist-bar { transition: none; } }
+
+/* ============================================================
+   Publish / grading progress overlay
+   ============================================================ */
+.qs-pub { position: fixed; inset: 0; z-index: 1700; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.28); -webkit-backdrop-filter: blur(10px) saturate(120%); backdrop-filter: blur(10px) saturate(120%); opacity: 0; transition: opacity .22s ease; pointer-events: all; font-family: inherit; }
+.qs-pub.show { opacity: 1; }
+.qs-pub-card { --pa: var(--accent, #7c3aed); width: min(300px, calc(100vw - 48px)); padding: 30px 26px 24px; border-radius: 24px; background: #fff; color: #111; text-align: center; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.32); transform: translateY(10px) scale(.96); transition: transform .35s cubic-bezier(.2, .9, .3, 1.2); }
+.qs-pub.show .qs-pub-card { transform: none; }
+body.dark .qs-pub-card { background: #1c1c1e; color: #f5f5f7; }
+.qs-pub-mark { position: relative; width: 64px; height: 64px; margin: 0 auto 16px; }
+.qs-pub-ring { position: absolute; inset: 0; border-radius: 50%; border: 3px solid color-mix(in srgb, var(--pa) 18%, transparent); border-top-color: var(--pa); animation: qsPubSpin .8s linear infinite; }
+.qs-pub-mark svg { position: absolute; inset: 6px; width: 52px; height: 52px; overflow: visible; }
+.qs-pub-circle { fill: var(--pa); transform-origin: center; transform: scale(0); opacity: 0; }
+.qs-pub-tick { fill: none; stroke: #fff; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 40; stroke-dashoffset: 40; }
+.qs-pub-text { display: block; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+.qs-pub-bar { display: block; height: 3px; margin-top: 16px; border-radius: 3px; background: color-mix(in srgb, var(--pa) 14%, transparent); overflow: hidden; }
+.qs-pub-bar i { display: block; height: 100%; width: 40%; border-radius: 3px; background: var(--pa); animation: qsPubSlide 1.1s ease-in-out infinite; }
+.qs-pub.ok .qs-pub-ring { animation: none; opacity: 0; transition: opacity .2s; }
+.qs-pub.ok .qs-pub-circle { animation: qsPubPop .45s cubic-bezier(.2, .9, .3, 1.3) forwards; }
+.qs-pub.ok .qs-pub-tick { animation: qsPubDraw .4s .2s ease forwards; }
+.qs-pub.ok .qs-pub-bar i { animation: none; width: 100%; transition: width .3s ease; }
+@keyframes qsPubSpin { to { transform: rotate(360deg); } }
+@keyframes qsPubSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+@keyframes qsPubPop { from { transform: scale(0); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes qsPubDraw { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .qs-pub, .qs-pub-card { transition: none; }
+  .qs-pub-ring, .qs-pub-bar i { animation-duration: 2.4s; }
+}

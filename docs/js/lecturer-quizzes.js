@@ -138,6 +138,7 @@ function createEmptyQuiz() {
     close_date: '',
     attempts_allowed: 1,
     allow_review: false,
+    auto_grade_mcq: true,
     visibility: 'institution',
     status: 'draft',
     institution: '',
@@ -267,6 +268,7 @@ async function loadQuizDraft(quizId, profile) {
     close_date: data.close_date || '',
     attempts_allowed: data.attempts_allowed || 1,
     allow_review: data.allow_review || false,
+    auto_grade_mcq: data.auto_grade_mcq !== false,
     visibility: data.visibility === 'group' ? 'group' : 'institution',
     status: data.status || 'draft',
     institution: data.institution || profile?.institution || 'Your institution',
@@ -315,6 +317,7 @@ async function saveQuiz(payload, profile, isPublishing = false) {
     close_date: toIsoOrNull(payload.close_date),
     attempts_allowed: payload.attempts_allowed,
     allow_review: !!payload.allow_review,
+    auto_grade_mcq: payload.auto_grade_mcq !== false,
     visibility,
     creator_id: profile?.id || null,
     institution: profile?.institution || payload.institution || 'Your institution',
@@ -581,7 +584,40 @@ function renderPreviewBody(state) {
     </div>`;
 }
 
+function publishOverlay(text) {
+  document.querySelectorAll('body > .qs-pub').forEach((n) => n.remove());
+  const el = document.createElement('div');
+  el.className = 'qs-pub';
+  el.setAttribute('role', 'status');
+  el.setAttribute('aria-live', 'polite');
+  el.innerHTML = `<div class="qs-pub-card">
+      <div class="qs-pub-mark"><span class="qs-pub-ring"></span>
+        <svg viewBox="0 0 52 52" aria-hidden="true"><circle class="qs-pub-circle" cx="26" cy="26" r="23"/><path class="qs-pub-tick" d="M15 27l8 8 14-16"/></svg></div>
+      <strong class="qs-pub-text"></strong>
+      <span class="qs-pub-bar"><i></i></span>
+    </div>`;
+  el.querySelector('.qs-pub-text').textContent = text;
+  document.body.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  const started = Date.now();
+  return {
+    // keep the spinner up for at least a beat so it never flashes
+    async done(label) {
+      const wait = Math.max(0, 700 - (Date.now() - started));
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      el.classList.add('ok');
+      el.querySelector('.qs-pub-text').textContent = label;
+      await new Promise((r) => setTimeout(r, 850));
+    },
+    close() {
+      el.classList.remove('show');
+      setTimeout(() => el.remove(), 260);
+    }
+  };
+}
+
 function renderBuilderView(container, profile, onSectionChange) {
+  document.querySelectorAll('body > #qsPreview').forEach((n) => n.remove());
   const state = ensureState(profile);
   if (!state.__expandInit) {
     state.__expandInit = true;
@@ -668,6 +704,8 @@ function renderBuilderView(container, profile, onSectionChange) {
               <div class="qs-ri"><label for="qsClose">Closes</label><input id="qsClose" class="qs-dt" type="datetime-local" value="${toInputValue(state.close_date)}" data-action="quiz-close-date"></div>
               <div class="qs-ri"><div class="qs-ri-stack"><span class="qs-ri-label">Review answers</span><small>After grading, read-only.</small></div>
                 <label class="qs-switch"><input type="checkbox" data-action="quiz-allow-review" ${state.allow_review ? 'checked' : ''} aria-label="Let students review answers"><i></i></label></div>
+              <div class="qs-ri"><div class="qs-ri-stack"><span class="qs-ri-label">Auto-grade multiple choice</span><small>Off: you mark answers yourself.</small></div>
+                <label class="qs-switch"><input type="checkbox" data-action="quiz-auto-grade" ${state.auto_grade_mcq !== false ? 'checked' : ''} aria-label="Automatically grade multiple choice questions"><i></i></label></div>
             </div>
           </section>
 
@@ -692,6 +730,7 @@ function renderBuilderView(container, profile, onSectionChange) {
           <section class="quiz-side-card">
             <h5 class="qs-cap"><span>Manage</span></h5>
             <div class="qs-box">
+              ${isLive && state.auto_grade_mcq === false ? '<button type="button" class="qs-manage-row" data-action="autograde-now"><i class="fa-solid fa-wand-magic-sparkles"></i> Auto-grade submitted answers now</button>' : ''}
               ${isLive ? '<button type="button" class="qs-manage-row" data-action="unpublish-quiz"><i class="fa-solid fa-eye-slash"></i> Unpublish (back to draft)</button>' : ''}
               <button type="button" class="qs-manage-row" data-action="archive-quiz"><i class="fa-solid fa-box-archive"></i> Archive</button>
               <button type="button" class="qs-manage-row danger" data-action="delete-quiz"><i class="fa-solid fa-trash"></i> Delete quiz</button>
@@ -838,6 +877,7 @@ function bindQuizCardEvents(container, section, profile, onSectionChange) {
             close_date: data.close_date,
             attempts_allowed: data.attempts_allowed,
             allow_review: data.allow_review,
+            auto_grade_mcq: data.auto_grade_mcq !== false,
             visibility: data.visibility,
             institution: data.institution,
             creator_id: profile.id,
@@ -995,11 +1035,15 @@ function bindBuilderEvents(container, profile, onSectionChange) {
       element.addEventListener('click', async () => {
         if (element.disabled) return;
         element.disabled = true;
+        const ov = publishOverlay(loadedStatus === 'published' ? 'Saving and republishing…' : 'Publishing your quiz…');
         try {
           await saveQuiz({ ...quizState, status: 'published' }, profile, true);
+          await ov.done('Published');
+          ov.close();
           showLecturerNotice('Quiz published', 'Students in the target groups can now see this quiz.', 'success');
           renderBuilderView(container, profile, onSectionChange);
         } catch (error) {
+          ov.close();
           console.error(error);
           const isPermissionError = error?.message?.toLowerCase().includes('row-level security');
           showLecturerNotice(
@@ -1070,26 +1114,30 @@ function bindBuilderEvents(container, profile, onSectionChange) {
 
     if (action === 'preview-open') {
       element.addEventListener('click', () => {
-        const sheet = container.querySelector('#qsPreview');
-        const device = container.querySelector('#qsDevice');
+        const sheet = document.getElementById('qsPreview');
+        const device = document.getElementById('qsDevice');
         if (!sheet || !device) return;
         device.innerHTML = renderPreviewBody(quizState);
+        // Fixed overlays must live on <body>: the dashboard wraps the page in an
+        // animated container, which would otherwise anchor them far below the fold.
+        document.querySelectorAll('body > #qsPreview').forEach((old) => { if (old !== sheet) old.remove(); });
+        if (sheet.parentElement !== document.body) document.body.appendChild(sheet);
         sheet.hidden = false;
         sheet.querySelector('[data-action="preview-close"]')?.focus();
       });
     }
     if (action === 'preview-close') {
       element.addEventListener('click', () => {
-        const sheet = container.querySelector('#qsPreview');
+        const sheet = element.closest('#qsPreview') || document.getElementById('qsPreview');
         if (sheet) sheet.hidden = true;
       });
     }
     if (action === 'preview-device') {
       element.addEventListener('click', () => {
         previewDevice = element.dataset.device;
-        const device = container.querySelector('#qsDevice');
+        const device = document.getElementById('qsDevice');
         if (device) device.className = `qs-device ${previewDevice}`;
-        container.querySelectorAll('[data-action="preview-device"]').forEach((b) => b.classList.toggle('on', b === element));
+        document.querySelectorAll('#qsPreview [data-action="preview-device"]').forEach((b) => b.classList.toggle('on', b === element));
       });
     }
     if (action === 'unpublish-quiz') {
@@ -1152,6 +1200,29 @@ function bindBuilderEvents(container, profile, onSectionChange) {
     }
     if (action === 'quiz-allow-review') {
       element.addEventListener('change', (event) => setState({ allow_review: event.target.checked }));
+    }
+    if (action === 'quiz-auto-grade') {
+      element.addEventListener('change', (event) => setState({ auto_grade_mcq: event.target.checked }));
+    }
+    if (action === 'autograde-now') {
+      element.addEventListener('click', async () => {
+        if (element.disabled || !currentDraftId) return;
+        element.disabled = true;
+        const ov = publishOverlay('Grading submitted answers…');
+        try {
+          const { data, error } = await supabase.rpc('quiz_autograde_now', { p_quiz_id: currentDraftId });
+          if (error) throw error;
+          await ov.done('Graded');
+          ov.close();
+          showLecturerNotice('Answers graded', `${data || 0} submitted attempt${data === 1 ? '' : 's'} checked. Open Submissions to review.`, 'success');
+        } catch (error) {
+          ov.close();
+          console.error(error);
+          showLecturerNotice('Could not grade', error?.message || 'Something went wrong. Please try again.', 'error');
+        } finally {
+          element.disabled = false;
+        }
+      });
     }
     if (action === 'quiz-visibility') {
       element.addEventListener('change', (event) => setState({ visibility: event.target.value }));
