@@ -580,7 +580,7 @@ async function canAccess(feature, opts) {
         }).catch(err => console.log('Whiteboard batch sync:', err));
         state.drawingCommands = [];
       }
-    }, 100);
+    }, 250); // 250 ms (was 100): with ~200 viewers each batch is delivered 200 times, so 4 batches/s keeps drawing well under Supabase Realtime's message-rate limit
 
     // ============= CONTROL BAR BUTTONS =============
     const buttons = document.querySelectorAll('#control-bar .ctrl-btn');

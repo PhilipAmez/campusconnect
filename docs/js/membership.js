@@ -16,6 +16,10 @@ import { supabase } from './supabaseClient.js';
 // exactly one place to change it — no UI component hardcodes a number.
 const _studentPricing = Object.freeze({
   monthly_price: 7.00,
+  // Flat checkout fee added to every payment (monthly or yearly). Display
+  // only: the server (paystack_prepare) calculates and charges the real
+  // amount, so changing this number here can never change what is billed.
+  processing_fee: 0.12,
   annual_discount: 0.03, // 3%
   get annual_price() {
     // monthly_price * 12 * (1 - discount), rounded to 2dp — matches the
@@ -31,6 +35,11 @@ export const PRICING = Object.freeze({
 
 export function formatGHS(amount) {
   return `GHS ${amount.toFixed(2)}`;
+}
+
+/** Plan price + the flat checkout fee, rounded to 2dp (7.00 -> 7.12, 81.48 -> 81.60). */
+export function totalWithFee(basePrice) {
+  return Math.round((basePrice + PRICING.student.processing_fee) * 100) / 100;
 }
 
 // ---------- Entitlement checks ----------
@@ -158,7 +167,7 @@ export function buildComposerLock({ onReactivate } = {}) {
     <span class="pl-lock-icon">🔒</span>
     <span class="pl-lock-text">
       <strong>PARTICIPATION IS INACTIVE</strong>
-      You can still read this conversation. <span data-pl-activate>Activate</span> your PeerLoom membership for GHS 7/month to participate in your group.
+      You can still read this conversation. <span data-pl-activate>Activate</span> your PeerLoom membership for GHS 7/month (plus a GHS 0.12 checkout fee) to participate in your group.
     </span>
     <button type="button" class="pl-lock-btn" data-pl-activate>Activate Membership</button>
   `;
@@ -179,7 +188,7 @@ export function buildQuizLock({ onReactivate } = {}) {
     <span class="pl-lock-icon">🔒</span>
     <span class="pl-lock-text">
       <strong>QUIZ ACCESS LOCKED</strong>
-      Your group has an available quiz. <span data-pl-activate>Activate</span> your PeerLoom membership to take it. GHS 7/month.
+      Your group has an available quiz. <span data-pl-activate>Activate</span> your PeerLoom membership to take it. GHS 7/month (plus a GHS 0.12 checkout fee).
     </span>
     <button type="button" class="pl-lock-btn" data-pl-activate>Activate Membership</button>
   `;

@@ -71,6 +71,9 @@
     @keyframes shimmerGlow { 0%,100% { opacity:0.5; } 50% { opacity:1; } }
     .price-amount { font-size: 42px; font-weight: 800; position: relative; }
     .price-amount span { font-size: 16px; font-weight: 600; color: var(--text-secondary); }
+    .price-breakdown { position: relative; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border); font-size: 13px; color: var(--text-secondary); line-height: 1.7; }
+    .price-breakdown .pb-row { display: flex; justify-content: space-between; gap: 12px; }
+    .price-breakdown .pb-total { margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--glass-border); color: var(--text-primary, inherit); font-weight: 800; font-size: 15px; }
     .price-save {
         display: inline-flex; margin-top: 8px; padding: 4px 12px; border-radius: var(--radius-full);
         background: rgba(52,199,89,0.12); color: var(--success); font-weight: 700; font-size: 12px; position: relative;
@@ -218,7 +221,7 @@
     <main class="mem-wrap">
         <div class="mem-hero">
             <h1><i class="fas fa-wand-magic-sparkles"></i> PeerLoom Membership</h1>
-            <p id="heroSubtitle">GHS 6/month or GHS 69.84/year — Save 3%</p>
+            <p id="heroSubtitle">GHS 7/month or GHS 81.48/year — Save 3%</p>
         </div>
 
         <div id="statusSlot"></div>
@@ -229,8 +232,9 @@
         </div>
 
         <div class="price-card">
-            <div class="price-amount" id="priceAmount">GHS 6.00<span>/month</span></div>
+            <div class="price-amount" id="priceAmount">GHS 7.00<span>/month</span></div>
             <div class="price-save hidden" id="priceSave">Save 3%</div>
+            <div class="price-breakdown" id="priceBreakdown" aria-live="polite"></div>
         </div>
 
         <ul class="feature-list">
@@ -248,7 +252,7 @@
             <img src="logo.png" alt="PeerLoom" class="payment-brand-logo">
             <span>Payments secured by PeerLoom</span>
         </div>
-        <p class="continue-note" id="continueNote">You'll be taken to Paystack's secure page to pay with mobile money or card. PeerLoom never sees your card or wallet details.</p>
+        <p class="continue-note" id="continueNote">You'll be taken to Paystack's secure page to pay with mobile money or card. The total includes a GHS 0.12 payment processing fee. PeerLoom never sees your card or wallet details.</p>
 
         <p class="browse-note">
             You can still browse PeerLoom and read your groups without an active membership.
@@ -292,7 +296,7 @@
         import { supabase } from './js/supabaseClient.js';
         import { getCurrentUserContext } from './js/campusDiscovery.js';
         import { initGlobalTheme } from './js/themeManager.js';
-        import { PRICING, formatGHS, getMembershipSummary } from './js/membership.js';
+        import { PRICING, formatGHS, totalWithFee, getMembershipSummary } from './js/membership.js';
 
         document.getElementById('backButton').addEventListener('click', () => {
             if (window.history.length > 1) window.history.back();
@@ -305,6 +309,17 @@
         const heroSubtitle = document.getElementById('heroSubtitle');
         heroSubtitle.textContent = `${formatGHS(PRICING.student.monthly_price)}/month or ${formatGHS(PRICING.student.annual_price)}/year — Save ${Math.round(PRICING.student.annual_discount * 100)}%`;
 
+        const priceBreakdown = document.getElementById('priceBreakdown');
+        const continueBtnEl = document.getElementById('continueBtn');
+        function renderBreakdown(base, per) {
+            const total = totalWithFee(base);
+            priceBreakdown.innerHTML = `
+                <div class="pb-row"><span>Membership (${per})</span><span>${formatGHS(base)}</span></div>
+                <div class="pb-row"><span>Payment processing fee</span><span>${formatGHS(PRICING.student.processing_fee)}</span></div>
+                <div class="pb-row pb-total"><span>Total at checkout</span><span>${formatGHS(total)}</span></div>`;
+            continueBtnEl.textContent = `Continue to Payment · ${formatGHS(total)}`;
+        }
+
         function renderPrice() {
             document.querySelectorAll('#planToggle button').forEach(b => {
                 const active = b.dataset.plan === selectedPlan;
@@ -314,10 +329,12 @@
             if (selectedPlan === 'monthly') {
                 priceAmount.innerHTML = `${formatGHS(PRICING.student.monthly_price)}<span>/month</span>`;
                 priceSave.classList.add('hidden');
+                renderBreakdown(PRICING.student.monthly_price, 'monthly');
             } else {
                 priceAmount.innerHTML = `${formatGHS(PRICING.student.annual_price)}<span>/year</span>`;
                 priceSave.classList.remove('hidden');
                 priceSave.textContent = `Save ${Math.round(PRICING.student.annual_discount * 100)}%`;
+                renderBreakdown(PRICING.student.annual_price, 'yearly');
             }
         }
         document.getElementById('planToggle').addEventListener('click', (e) => {
@@ -378,14 +395,14 @@
                 const daysLeft = Math.max(1, Math.ceil((trialEndsAt.getTime() - Date.now()) / (24 * 60 * 60 * 1000)));
                 slot.innerHTML = `
                     <div class="status-card">
-                        <div class="status-title"><i class="fas fa-gift"></i> Free Trial Active</div>
+                        <div class="status-title"><i class="fas fa-gift"></i> Free Access Active</div>
                         <div class="status-field-grid">
-                            <div class="status-field"><div class="status-field-label">Current plan</div><div class="status-field-value">Free first month</div></div>
+                            <div class="status-field"><div class="status-field-label">Current plan</div><div class="status-field-value">Free access (launch offer)</div></div>
                             <div class="status-field"><div class="status-field-label">Membership status</div><div class="status-field-value">Active (trial)</div></div>
                             <div class="status-field"><div class="status-field-label">Billing interval</div><div class="status-field-value">Not billed yet</div></div>
-                            <div class="status-field"><div class="status-field-label">Trial ends</div><div class="status-field-value">${fmtDate(summary.student_trial_ends_at)} (${daysLeft} day${daysLeft === 1 ? '' : 's'} left)</div></div>
+                            <div class="status-field"><div class="status-field-label">Free access ends</div><div class="status-field-value">${fmtDate(summary.student_trial_ends_at)} (${daysLeft} day${daysLeft === 1 ? '' : 's'} left)</div></div>
                         </div>
-                        <p style="margin-top:10px; font-size:13px; color:var(--text-secondary);">You won't be charged automatically — pick a plan below before your trial ends to keep uninterrupted access.</p>
+                        <p style="margin-top:10px; font-size:13px; color:var(--text-secondary);">You won't be charged automatically. Activate a plan below before your free access ends to keep joining group chats, quizzes and live classes.</p>
                     </div>
                 `;
                 return;
