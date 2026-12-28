@@ -29,6 +29,24 @@
     })();
     </script>
 
+    <!-- No splash after logging out (or a timed-out session), and only once per
+         browser session otherwise. The class is set before first paint so the
+         splash never flashes. -->
+    <script>
+    (function () {
+        try {
+            var q = location.search, skip = /[?&]message=(logout_success|logged_out|session_timeout|session_expired)\b/.test(q) || /[?&]nosplash=1\b/.test(q);
+            if (!skip && sessionStorage.getItem('pl_splash_seen') === '1') skip = true;
+            if (skip) document.documentElement.classList.add('skip-splash');
+        } catch (e) { /* storage blocked: the splash simply plays */ }
+    })();
+    </script>
+    <style>
+        .skip-splash #splash-screen { display: none !important; }
+        .skip-splash #splashSound { display: none !important; }
+        .skip-splash #main-content { display: block !important; }
+    </style>
+
     <!-- ============================================================
          PRIMARY SEO TAGS
     ============================================================ -->
@@ -1163,13 +1181,12 @@
                 <div class="membership-card">
                     <div class="membership-text">
                         <span class="membership-eyebrow"><i class="fas fa-calendar-check" aria-hidden="true"></i> Student membership</span>
-                        <h3 id="membership-heading">Activate your membership to join the conversation.</h3>
-                        <p>Browsing PeerLoom and reading your groups is free. To send group messages, take quizzes and join live classes, new students activate a membership: GHS 7 per month, plus a GHS 0.12 payment processing fee at checkout (GHS 7.12 in total). Renew at the end of every month; if a month passes without renewal, participation pauses until you pay again. Students who already have free access keep it until it ends.</p>
+                        <h3 id="membership-heading">Your first month is free. Then renew at the end of every month.</h3>
+                        <p>Student membership is paid monthly. When your free month ends, and at the end of each month after that, renew to keep your groups, quizzes and study tools. If a month passes without renewal, access pauses until you pay again.</p>
                     </div>
                     <div class="membership-price">
                         <span class="amount">GHS 7</span>
                         <span class="per">per month</span>
-                        <span class="per" style="display:block;margin-top:4px;font-size:12px;opacity:.8;">+ GHS 0.12 checkout fee</span>
                     </div>
                 </div>
             </section>
@@ -1305,6 +1322,18 @@
             const mainContent = document.getElementById('main-content');
             const letters = document.querySelectorAll('.letter');
             const splashSound = document.getElementById('splashSound');
+
+            // Logged-out / returning-in-this-session visitors: no splash at all
+            if (document.documentElement.classList.contains('skip-splash')) {
+                splashScreen.remove();
+                mainContent.style.display = 'block';
+                window.scrollTo(0, 0);
+                initMainPage();
+                checkUrlParameters();
+                handleRedirect();
+                return;
+            }
+            try { sessionStorage.setItem('pl_splash_seen', '1'); } catch (e) {}
           
             const playSound = () => {
                 splashSound.currentTime = 0;
