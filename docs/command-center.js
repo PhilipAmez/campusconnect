@@ -1425,6 +1425,23 @@ function handleGroupAction(action, groupId) {
     return;
   }
 
+  if (action === 'delete') {
+    reasonAction({
+      title: `Delete "${g.name}"?`, icon: 'fa-trash',
+      subtitle: "This permanently deletes the group and everything in it (messages, files, quizzes, members). It can't be undone. Its creator is notified with this reason.",
+      label: 'Reason for deletion',
+      run: async (reason, policyRef) => {
+        if (g.created_by) await notifyUser(g.created_by, 'group_deleted', `Your group "${g.name}" was deleted: ${reason}`, null, policyRef);
+        const { error } = await supabase.rpc('admin_delete_group', { p_group_id: groupId, p_reason: reason, p_policy_ref: policyRef || null });
+        if (error) { toast('Delete failed — ' + error.message, 'err'); return; }
+        state.groups = state.groups.filter(x => x.id !== groupId);
+        renderGroupsTable();
+        toast('Group deleted', 'ok');
+      },
+    });
+    return;
+  }
+
   if (action === 'suspend') {
     reasonAction({
       title: `Suspend "${g.name}"?`, icon: 'fa-ban',
@@ -1489,6 +1506,7 @@ function renderGroupsTable() {
           ? `<button class="cc-btn cc-btn-soft cc-btn-sm" data-group-action="reinstate" data-group-id="${g.id}">Reinstate</button>`
           : `<button class="cc-btn cc-btn-ghost cc-btn-sm" data-group-action="warn" data-group-id="${g.id}">Warn</button>
              <button class="cc-btn cc-btn-danger cc-btn-sm" data-group-action="suspend" data-group-id="${g.id}">Suspend</button>`}
+        <button class="cc-btn cc-btn-ghost cc-btn-sm" data-group-action="delete" data-group-id="${g.id}" title="Permanently delete this group"><i class="fa-solid fa-trash"></i></button>
       </div></td>
     </tr>
   `).join('') || emptyRow(7);
