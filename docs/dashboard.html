@@ -3067,11 +3067,7 @@
             const pendingGroupId = localStorage.getItem('pendingGroupJoin');
             if (pendingGroupId) {
                 localStorage.removeItem('pendingGroupJoin');
-                const { data: groupData, error: groupError } = await supabase
-                    .from('groups')
-                    .select('name')
-                    .eq('id', pendingGroupId)
-                    .single();
+                const { data: groupData, error: groupError } = await fetchGroupPreviewName(pendingGroupId);
                 if (!groupError && groupData) {
                     showJoinGroupModal(pendingGroupId, groupData.name);
                 }
@@ -3079,17 +3075,82 @@
                 const urlParams = new URLSearchParams(window.location.search);
                 const groupId = urlParams.get('joinGroup');
                 if (groupId) {
-                    const { data: groupData, error: groupError } = await supabase
-                        .from('groups')
-                        .select('name')
-                        .eq('id', groupId)
-                        .single();
+                    const { data: groupData, error: groupError } = await fetchGroupPreviewName(groupId);
                     if (!groupError && groupData) {
                         showJoinGroupModal(groupId, groupData.name);
                     }
                 }
             }
         });
+
+        // ---- Private groups: stay visible, ask for the group code ----
+        const groupPrivacy = {};
+        async function discoverGroupsRpc(search, limit) {
+            const res = await supabase.rpc('discover_groups', { p_search: search, p_limit: limit });
+            (res.data || []).forEach(g => { groupPrivacy[g.id] = g.is_public; });
+            return res;
+        }
+        async function fetchGroupPreviewName(groupId) {
+            const { data, error } = await supabase.rpc('group_invite_preview', { p_group_id: groupId });
+            if (error || !data) return { data: null, error: error || new Error('Group not found') };
+            groupPrivacy[groupId] = data.is_public;
+            return { data: { name: data.name }, error: null };
+        }
+        async function joinGroup(groupId, button) {
+            const { data, error } = await supabase.rpc('group_invite_preview', { p_group_id: groupId });
+            if (error || !data) { showNotification('This group is no longer available.'); loadSuggestedGroups(); return; }
+            groupPrivacy[groupId] = data.is_public;
+            if (data.is_public === false) { promptGroupCode(groupId, data.name, button); return; }
+            return joinGroupDirect(groupId, button);
+        }
+        async function joinGroupById(groupId) {
+            const { data, error } = await supabase.rpc('group_invite_preview', { p_group_id: groupId });
+            if (error || !data) { showNotification('This group is no longer available.'); return; }
+            groupPrivacy[groupId] = data.is_public;
+            if (data.is_public === false) { promptGroupCode(groupId, data.name, null, true); return; }
+            return joinGroupByIdDirect(groupId);
+        }
+        function promptGroupCode(groupId, groupName, button, redirectAfter) {
+            const old = document.getElementById('groupCodeOverlay'); if (old) old.remove();
+            const ov = document.createElement('div');
+            ov.id = 'groupCodeOverlay';
+            ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-labelledby', 'groupCodeTitle');
+            ov.style.cssText = 'position:fixed;inset:0;z-index:9999;display:grid;place-items:center;padding:16px;background:rgba(15,23,42,.5);backdrop-filter:blur(4px);';
+            ov.innerHTML = `<div style="width:min(400px,100%);background:var(--card-bg,#fff);color:var(--text-dark,#1f2937);border-radius:20px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.25);">
+                <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><i class="fas fa-lock" style="color:#7c3aed" aria-hidden="true"></i><h3 id="groupCodeTitle" style="margin:0;font-size:1.2rem;font-weight:700">Private group</h3></div>
+                <p style="margin:0 0 14px;opacity:.75;font-size:.92rem"><strong></strong> is private. Enter the group code from the lecturer or group admin to join.</p>
+                <input id="groupCodeInput" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" maxlength="12" placeholder="Group code" style="width:100%;padding:12px 14px;border-radius:12px;border:1px solid rgba(0,0,0,.15);font-size:1.1rem;letter-spacing:.2em;text-transform:uppercase;text-align:center;background:transparent;color:inherit;box-sizing:border-box">
+                <p id="groupCodeError" role="alert" style="margin:8px 0 0;color:#dc2626;font-size:.85rem;min-height:1.2em"></p>
+                <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
+                    <button type="button" id="groupCodeCancel" class="btn" style="background:rgba(0,0,0,.06)">Cancel</button>
+                    <button type="button" id="groupCodeJoin" class="btn search-btn" style="background:var(--primary,#7c3aed);color:#fff">Join group</button>
+                </div></div>`;
+            ov.querySelector('strong').textContent = groupName || 'This group';
+            document.body.appendChild(ov);
+            const input = ov.querySelector('#groupCodeInput'), err = ov.querySelector('#groupCodeError'), go = ov.querySelector('#groupCodeJoin');
+            const close = () => ov.remove();
+            ov.querySelector('#groupCodeCancel').onclick = close;
+            ov.addEventListener('click', e => { if (e.target === ov) close(); });
+            ov.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+            const submit = async () => {
+                const code = input.value.trim();
+                if (!code) { err.textContent = 'Enter the group code.'; input.focus(); return; }
+                go.disabled = true; err.textContent = '';
+                const { data, error } = await supabase.rpc('join_group_by_code', { p_group_id: groupId, p_code: code });
+                go.disabled = false;
+                if (error) { err.textContent = (error.message || 'Could not join. Try again.').replace(/^.*?:\s*/, ''); return; }
+                if (data === 'invalid_code') { err.textContent = "That code isn't right. Check it with the lecturer or group admin."; input.select(); return; }
+                close();
+                showNotification('Successfully joined group!');
+                loadSuggestedGroups();
+                if (button) { button.textContent = 'Joined'; button.style.pointerEvents = 'none'; button.style.background = '#d1d5db'; }
+                triggerPushNotification('Group Joined', 'You have successfully joined a new study group!');
+                if (typeof window.redirectToChatroom === 'function') window.redirectToChatroom(groupId);
+            };
+            go.onclick = submit;
+            input.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+            input.focus();
+        }
 
         function showJoinGroupModal(groupId, groupName) {
             const modal = document.getElementById('joinGroupModal');
@@ -3120,7 +3181,7 @@
             closeBtn.onclick = closeModal;
         }
 
-        async function joinGroupById(groupId) {
+        async function joinGroupByIdDirect(groupId) {
             const { data: { user } } = await supabase.auth.getUser();
             if (!user) {
                 showNotification('Please log in to join groups.');
@@ -3204,12 +3265,12 @@
                     <div class="avatar">${(group.name || 'G').charAt(0).toUpperCase()}</div>
                     <div class="dashboard-row-copy">
                         <p class="dashboard-row-title font-semibold text-gray-800">${escapeHtml(group.name || 'Untitled Group')}</p>
-                        <p class="text-gray-600 text-sm truncate">${escapeHtml(group.course_code || 'General')}</p>
+                        <p class="text-gray-600 text-sm truncate">${escapeHtml(group.course_code || 'General')}${groupPrivacy[group.id] === false ? ' · <span style="color:#7c3aed;font-weight:600"><i class="fas fa-lock" aria-hidden="true"></i> Private</span>' : ''}</p>
                         ${group.description ? `<p class="text-xs text-gray-500 mt-1 truncate">${escapeHtml(group.description)}</p>` : ''}
                     </div>
                     <div class="dashboard-row-actions">
                         ${renderCampusIndicator(currentProfile, group)}
-                        <a href="#" class="btn join-btn" data-groupid="${group.id}">Join</a>
+                        <a href="#" class="btn join-btn" data-groupid="${group.id}">${groupPrivacy[group.id] === false ? 'Enter code' : 'Join'}</a>
                     </div>
                 </div>
             `;
@@ -3291,36 +3352,10 @@
                 { data: globalGroups, error: globalError }
             ] = await Promise.all([
                 fetchGroupsWithInstitutionFallback(async (includeInstitution) => {
-                    const query = supabase
-                        .from('groups')
-                        .select(includeInstitution
-                            ? 'id, name, course_code, description, created_by, institution, created_at'
-                            : 'id, name, course_code, description, created_by, created_at')
-                        .neq('created_by', user.id)
-                        .order('created_at', { ascending: false })
-                        .limit(8);
-
-                    if (userGroupIds.length > 0) {
-                        query.not('id', 'in', `(${userGroupIds.join(',')})`);
-                    }
-
-                    return query;
+                    return discoverGroupsRpc(null, 8);
                 }),
                 fetchGroupsWithInstitutionFallback(async (includeInstitution) => {
-                    const query = supabase
-                        .from('groups')
-                        .select(includeInstitution
-                            ? 'id, name, course_code, description, created_by, institution, created_at'
-                            : 'id, name, course_code, description, created_by, created_at')
-                        .neq('created_by', user.id)
-                        .order('created_at', { ascending: false })
-                        .limit(12);
-
-                    if (userGroupIds.length > 0) {
-                        query.not('id', 'in', `(${userGroupIds.join(',')})`);
-                    }
-
-                    return query;
+                    return discoverGroupsRpc(null, 12);
                 })
             ]);
 
@@ -3478,20 +3513,7 @@
             const userGroupIds = (userGroups || []).map(g => g.group_id);
 
             const { data, error } = await fetchGroupsWithInstitutionFallback(async (includeInstitution) => {
-                let query = supabase
-                    .from('groups')
-                    .select(includeInstitution
-                        ? 'id, name, course_code, description, created_by, institution'
-                        : 'id, name, course_code, description, created_by')
-                    .neq('created_by', user.id)
-                    .or(`name.ilike.%${searchTerm}%,course_code.ilike.%${searchTerm}%`)
-                    .limit(5);
-
-                if (userGroupIds.length > 0) {
-                    query = query.not('id', 'in', `(${userGroupIds.join(',')})`);
-                }
-
-                return query;
+                return discoverGroupsRpc(searchTerm, 5);
             });
 
             const suggestedGroupsDiv = document.getElementById('suggestedGroups');
@@ -3525,7 +3547,7 @@
             groupLoading.style.display = 'none';
         }
        
-        async function joinGroup(groupId, button) {
+        async function joinGroupDirect(groupId, button) {
             const { data: { user } } = await supabase.auth.getUser();
           
             if (!user) {
@@ -4190,7 +4212,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         if (userId) {
             const { data: profile, error } = await supabase
                 .from('profiles')
-                .select('id, level, custom_level, role, verified')
+                .select('*')
                 .eq('id', userId)
                 .single();
             

@@ -555,7 +555,6 @@
       <div class="header-top">
         <div class="header-left">
           <button aria-label="Go back" class="back-btn" onclick="window.history.back()"><i class="fas fa-arrow-left"></i></button>
-          <img src="logo.png" alt="" style="height:20px; width:auto; flex-shrink:0;" onerror="this.style.display='none'">
           <h2 class="title" id="title">Notifications</h2>
         </div>
         <div class="header-actions">
@@ -945,31 +944,75 @@
           .eq('id', notif.id)
           .eq('user_id', currentUser.id);
 
-        if (error) { console.error('Error marking notification read:', error); return; }
-
-        notif.seen_at = ts;
-        renderList();
-        updateBadge();
+        if (error) { console.error('Error marking notification read:', error); }
+        else {
+          notif.seen_at = ts;
+          renderList();
+          updateBadge();
+        }
       }
 
       await navigateForNotification(notif);
     }
 
+    // Every notification type the app creates, mapped to the page it came from.
+    // chatroom.html reads ?groupId= (not ?group=).
     async function navigateForNotification(notif) {
+      const enc = encodeURIComponent;
+      const groupOf = async (table, id) => {
+        if (!id) return null;
+        const { data } = await supabase.from(table).select('group_id').eq('id', id).maybeSingle();
+        return data?.group_id || null;
+      };
+      const chat = gid => `chatroom.html?groupId=${enc(gid)}`;
       try {
-        if (notif.origin === 'quiz' && notif.post_id) {
-          const { data: link } = await supabase.from('quiz_groups').select('group_id').eq('quiz_id', notif.post_id).maybeSingle();
-          window.location.href = `quiz-session.html?quiz_id=${encodeURIComponent(notif.post_id)}${link?.group_id ? `&group=${encodeURIComponent(link.group_id)}` : ''}`;
-        } else if (notif.origin === 'resource' && notif.post_id) {
-          const { data: resource } = await supabase.from('resources').select('group_id').eq('id', notif.post_id).maybeSingle();
-          if (resource?.group_id) window.location.href = `group-resources.html?group=${encodeURIComponent(resource.group_id)}`;
-        } else if (notif.origin === 'announcement' && notif.post_id) {
-          const { data: announcement } = await supabase.from('announcements').select('group_id').eq('id', notif.post_id).maybeSingle();
-          if (announcement?.group_id) window.location.href = `chatroom.html?group=${encodeURIComponent(announcement.group_id)}`;
-        } else if (notif.origin === 'grade' && notif.post_id) {
-          const { data: attempt } = await supabase.from('quiz_attempts').select('group_id').eq('id', notif.post_id).maybeSingle();
-          if (attempt?.group_id) window.location.href = `group-quizzes.html?group=${encodeURIComponent(attempt.group_id)}`;
+        let url = null, gid = null;
+        switch (notif.type) {
+          case 'new_group_message':
+          case 'message_reply':
+          case 'message_reply_direct':
+            gid = await groupOf('group_messages', notif.message_id);
+            url = gid ? chat(gid) : 'active-groups.html';
+            break;
+          case 'new_announcement':
+          case 'announcement_comment':
+          case 'announcement_read':
+            gid = await groupOf('announcements', notif.post_id);
+            url = gid ? chat(gid) : 'active-groups.html';
+            break;
+          case 'new_resource':
+            gid = await groupOf('resources', notif.post_id);
+            url = gid ? `group-resources.html?group=${enc(gid)}` : 'active-groups.html';
+            break;
+          case 'new_quiz': {
+            const { data: link } = notif.post_id ? await supabase.from('quiz_groups').select('group_id').eq('quiz_id', notif.post_id).maybeSingle() : { data: null };
+            url = notif.post_id ? `quiz-session.html?quiz_id=${enc(notif.post_id)}${link?.group_id ? `&group=${enc(link.group_id)}` : ''}` : 'active-groups.html';
+            break;
+          }
+          case 'grade_published':
+          case 'new_submission':
+          case 'integrity_event':
+            gid = await groupOf('quiz_attempts', notif.post_id);
+            url = gid ? `group-quizzes.html?group=${enc(gid)}` : 'active-groups.html';
+            break;
+          case 'new_post':
+            url = notif.post_id ? `feed.html?videoId=${enc(notif.post_id)}` : 'feed.html';
+            break;
+          case 'new_follower':
+            url = notif.sender_id ? `profile.html?userId=${enc(notif.sender_id)}` : 'dashboard.html';
+            break;
+          case 'support_reply':
+          case 'account_warning':
+            url = 'support.html';
+            break;
+          case 'group_deleted':
+            url = 'dashboard.html';
+            break;
+          default:
+            url = null;
         }
+        if (!url && notif.message_id) { gid = await groupOf('group_messages', notif.message_id); if (gid) url = chat(gid); }
+        if (url) window.location.href = url;
       } catch (err) {
         console.error('Failed to navigate for notification:', err);
       }
