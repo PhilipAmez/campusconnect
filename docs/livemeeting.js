@@ -163,6 +163,14 @@ async function canAccess(feature, opts) {
       });
       // Closing after picking an action keeps the panel from just sitting
       // open over the video feed on a small screen.
+      // tap anywhere else to close the menu
+      document.addEventListener('pointerdown', (e) => {
+        if (!hostTools.classList.contains('mobile-open')) return;
+        if (e.target.closest('#host-tools') || e.target.closest('#host-tools-toggle')) return;
+        hostTools.classList.remove('mobile-open');
+        hostToolsToggle.setAttribute('aria-expanded', 'false');
+        hostToolsToggle.classList.remove('is-open');
+      });
       hostTools.addEventListener('click', (e) => {
         if (e.target.closest('.tool-btn') && hostTools.classList.contains('mobile-open')) {
           hostTools.classList.remove('mobile-open');
@@ -1004,37 +1012,43 @@ async function canAccess(feature, opts) {
       showNotification('Screen share request sent to host', 'info');
     }
 
+    // Opens the share dialog. Sharing now starts from the "Start sharing"
+    // button (a real tap), not from a timer: browsers only allow the screen
+    // picker to open straight after a tap, and some (Safari, Firefox) refuse
+    // it after a 3 second wait.
     function startScreenShareCountdown() {
       screenShareModal.style.display = 'flex';
-      let countdown = 3;
-      const countdownEl = document.getElementById('countdown');
-      countdownEl.textContent = countdown;
-      
-      const countdownInterval = setInterval(() => {
-        countdown--;
-        countdownEl.textContent = countdown;
-        
-        if (countdown === 0) {
-          clearInterval(countdownInterval);
-          startScreenSharing();
-        }
-      }, 1000);
+      setShareMode(state.shareMode || 'motion');
     }
+    function setShareMode(mode) {
+      state.shareMode = mode;
+      document.querySelectorAll('#screen-share-modal [data-share-mode]').forEach(b => {
+        const on = b.dataset.shareMode === mode;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+    }
+    window.setShareMode = setShareMode;
 
     async function startScreenSharing() {
       screenShareModal.style.display = 'none';
       
       try {
         let screenTrack;
+        // "detail" keeps text sharp but drops the frame rate to a few frames
+        // per second, which makes a playing video look frozen. "motion"
+        // keeps the frame rate up. "auto" also captures the shared tab's
+        // sound when the person ticks "Also share tab audio".
+        const wantMotion = (state.shareMode || 'motion') === 'motion';
         try {
           screenTrack = await AgoraRTC.createScreenVideoTrack({
-            encoderConfig: "1080p_1",
-            optimizationMode: "detail"
-          });
+            encoderConfig: wantMotion ? "720p_2" : "1080p_1",
+            optimizationMode: wantMotion ? "motion" : "detail"
+          }, "auto");
         } catch (screenError) {
           console.warn('Agora screen track failed, trying getDisplayMedia fallback:', screenError);
           if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
-            const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+            const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
             const videoTrack = stream.getVideoTracks()[0];
             screenTrack = AgoraRTC.createCustomVideoTrack({ mediaStreamTrack: videoTrack });
           } else {
@@ -1042,8 +1056,10 @@ async function canAccess(feature, opts) {
           }
         }
 
+        state.localScreenAudioTrack = null;
         if (Array.isArray(screenTrack)) {
           state.localScreenTrack = screenTrack[0];
+          state.localScreenAudioTrack = screenTrack[1] || null;
         } else {
           state.localScreenTrack = screenTrack;
         }
@@ -1057,7 +1073,9 @@ async function canAccess(feature, opts) {
           await state.client.unpublish(state.localVideoTrack);
         }
 
-        await state.client.publish(state.localScreenTrack);
+        await state.client.publish(state.localScreenAudioTrack
+          ? [state.localScreenTrack, state.localScreenAudioTrack]
+          : state.localScreenTrack);
         
         const uid = state.currentUser.id;
         const playerContainer = document.getElementById(`player-${uid}`);
@@ -1072,8 +1090,10 @@ async function canAccess(feature, opts) {
         if (myTile) myTile.classList.add('screen-sharing');
         
         const shareBtn = document.querySelector('[data-action="share"]');
-        shareBtn.innerHTML = '<i class="fas fa-stop"></i>';
-        shareBtn.setAttribute('data-tooltip', 'Stop Sharing');
+        if (shareBtn) {
+          shareBtn.innerHTML = '<i class="fas fa-stop"></i>';
+          shareBtn.setAttribute('data-tooltip', 'Stop Sharing');
+        }
         
         // Broadcast screen share start
         if (state.channel) {
@@ -1088,11 +1108,14 @@ async function canAccess(feature, opts) {
         }
         
         showNotification('Screen sharing started', 'share');
+        if ((state.shareMode || 'motion') === 'motion' && !state.localScreenAudioTrack) {
+          setTimeout(() => showNotification('Sharing without sound. To include it, share Entire Screen or a Chrome Tab and tick the audio box.', 'info'), 1200);
+        }
       } catch (error) {
         console.error("Error starting screen share:", error);
         let errorMessage = 'Failed to start screen share';
-        if (error.code === 'PERMISSION_DENIED') {
-          errorMessage = 'Screen share permission denied';
+        if (error.code === 'PERMISSION_DENIED' || error.name === 'NotAllowedError' && /denied|dismiss/i.test(error.message || '')) {
+          errorMessage = 'Screen share was cancelled or not allowed';
         } else if (error.name === 'NotAllowedError') {
           errorMessage = 'Screen share not allowed by browser';
         } else if (error.name === 'NotSupportedError') {
@@ -1108,9 +1131,15 @@ async function canAccess(feature, opts) {
       try {
         if (state.localScreenTrack) {
           state.localScreenTrack.stop();
-          await state.client.unpublish(state.localScreenTrack);
+          await state.client.unpublish(state.localScreenAudioTrack
+            ? [state.localScreenTrack, state.localScreenAudioTrack]
+            : state.localScreenTrack);
           state.localScreenTrack.close();
           state.localScreenTrack = null;
+          if (state.localScreenAudioTrack) {
+            state.localScreenAudioTrack.close();
+            state.localScreenAudioTrack = null;
+          }
         }
 
         if (state.localVideoTrack) {
@@ -1136,8 +1165,10 @@ async function canAccess(feature, opts) {
         if (myTile) myTile.classList.remove('screen-sharing');
         
         const shareBtn = document.querySelector('[data-action="share"]');
-        shareBtn.innerHTML = '<i class="fas fa-desktop"></i>';
-        shareBtn.setAttribute('data-tooltip', 'Share Screen');
+        if (shareBtn) {
+          shareBtn.innerHTML = '<i class="fas fa-desktop"></i>';
+          shareBtn.setAttribute('data-tooltip', 'Share Screen');
+        }
         
         // Broadcast screen share stopped
         if (state.channel) {
@@ -3022,8 +3053,10 @@ async function canAccess(feature, opts) {
       document.body.classList.toggle('light-mode');
       document.body.classList.toggle('dark-mode');
       const icon = document.querySelector('#dark-mode-toggle i');
-      icon.classList.toggle('fa-moon');
-      icon.classList.toggle('fa-sun');
+      if (icon) {
+        icon.classList.toggle('fa-moon');
+        icon.classList.toggle('fa-sun');
+      }
       showNotification(document.body.classList.contains('light-mode') ? 'Light Mode' : 'Dark Mode', 'theme');
     });
 
@@ -3586,7 +3619,17 @@ async function canAccess(feature, opts) {
     }
 
     // Lets CSS pick a layout that suits the number of people (1, 2, 3, 4, 5-6, 7+).
+    // The host menu button sits inside the lecturer's own card, so only the
+    // lecturer ever sees it (students never get that tile or this button).
+    function placeHostMenu() {
+      const btn = document.getElementById('host-tools-toggle');
+      if (!btn || !state.isHost || !state.currentUser) return;
+      const tile = document.getElementById('host-tile') || document.getElementById(`tile-${state.currentUser.id}`);
+      if (tile && btn.parentNode !== tile) tile.appendChild(btn);
+    }
+
     function updateGridLayout() {
+      placeHostMenu();
       const c = document.getElementById('video-container');
       if (!c) return;
       const n = c.querySelectorAll(':scope > .video-tile').length;
@@ -4752,8 +4795,10 @@ async function canAccess(feature, opts) {
           })
           .on('broadcast', { event: 'screen-share-started' }, (payload) => {
             state.currentPresenter = payload.payload.userId;
+            document.getElementById(`tile-${payload.payload.userId}`)?.classList.add('screen-sharing');
           })
           .on('broadcast', { event: 'screen-share-stopped' }, (payload) => {
+            document.getElementById(`tile-${payload.payload.userId}`)?.classList.remove('screen-sharing');
             if (state.currentPresenter === payload.payload.userId) {
               state.currentPresenter = null;
             }
@@ -5018,7 +5063,7 @@ async function canAccess(feature, opts) {
           if (willBeHost) {
             state.isHost = true;
             state.currentUser.role = 'host';
-            hostTools.style.display = 'flex';
+            hostTools.style.display = '';
             document.body.classList.add('is-host');
             hostNameEl.textContent = state.currentUser.name;
             state.hostName = state.currentUser.name;
@@ -5153,6 +5198,16 @@ async function canAccess(feature, opts) {
     window.exportAttendance = exportAttendance;
     window.closeAttendanceModal = closeAttendanceModal;
     window.cancelScreenShare = cancelScreenShare;
+    window.startScreenSharing = startScreenSharing;
+    // Pressed state for glass buttons (the CSS :active state is unreliable on
+    // iPhones), so taps always give visible feedback.
+    (function pressFeedback() {
+      const sel = '.lg-btn,.ctrl-btn,.tool-btn,.share-chip,#host-tools-toggle';
+      document.addEventListener('pointerdown', (e) => { const b = e.target.closest && e.target.closest(sel); if (b) b.classList.add('is-pressed'); }, { passive: true });
+      ['pointerup', 'pointercancel', 'dragend'].forEach(t => document.addEventListener(t, () => {
+        document.querySelectorAll('.is-pressed').forEach(n => n.classList.remove('is-pressed'));
+      }, { passive: true }));
+    })();
     window.closeWhiteboard = closeWhiteboard;
     window.saveWhiteboard = saveWhiteboard;
     window.openWaitingRoom = openWaitingRoom;
