@@ -1,0 +1,119 @@
+/* PeerLoom liquid glass: shared design system.
+   Tokens + components used across the app. Brand colours are unchanged
+   (purple #7c3aed / blue #4dabf7 / violet #9775fa / green #00ff94).
+   © PeerLoom Technologies Limited. */
+:root{
+  --lg-accent:#7c3aed;
+  --lg-blue:#4dabf7;
+  --lg-violet:#9775fa;
+  --lg-green:#00ff94;
+  --lg-red:#ff3b30;
+  --lg-amber:#ffd43b;
+  --lg-grad:linear-gradient(135deg,#4dabf7 0%,#9775fa 100%);
+  --lg-fill:rgba(255,255,255,.10);
+  --lg-fill-strong:rgba(255,255,255,.18);
+  --lg-line:rgba(255,255,255,.16);
+  --lg-text:#fff;
+  --lg-text-dim:rgba(255,255,255,.66);
+  --lg-blur:blur(22px) saturate(1.7);
+  --lg-shadow:0 1px 0 rgba(255,255,255,.18) inset,0 -1px 0 rgba(0,0,0,.25) inset,0 14px 36px rgba(0,0,0,.38);
+  --lg-spring:cubic-bezier(.34,1.56,.64,1);
+  --lg-ease:cubic-bezier(.22,.8,.24,1);
+  --lg-r-lg:28px; --lg-r-md:20px; --lg-r-sm:14px;
+}
+body.light-mode,:root[data-theme="light"]{
+  --lg-fill:rgba(255,255,255,.62);
+  --lg-fill-strong:rgba(255,255,255,.86);
+  --lg-line:rgba(15,23,42,.10);
+  --lg-text:#0f172a;
+  --lg-text-dim:rgba(15,23,42,.62);
+  --lg-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 -1px 0 rgba(15,23,42,.05) inset,0 12px 30px rgba(15,23,42,.14);
+}
+
+/* ---- surface ---- */
+.lg-glass{
+  position:relative;
+  background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.05)),var(--lg-fill);
+  -webkit-backdrop-filter:var(--lg-blur); backdrop-filter:var(--lg-blur);
+  border-radius:var(--lg-r-md);
+  box-shadow:var(--lg-shadow);
+  color:var(--lg-text);
+}
+/* the bright, directional rim that sells the glass (light from the top left) */
+.lg-glass::before{
+  content:""; position:absolute; inset:0; border-radius:inherit; padding:1px; pointer-events:none;
+  background:linear-gradient(140deg,rgba(255,255,255,.62),rgba(255,255,255,.08) 38%,rgba(255,255,255,.02) 62%,rgba(255,255,255,.34));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor; mask-composite:exclude;
+}
+body.light-mode .lg-glass::before{background:linear-gradient(140deg,rgba(255,255,255,.95),rgba(15,23,42,.06) 40%,rgba(15,23,42,.04) 60%,rgba(255,255,255,.8))}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .lg-glass{background:rgba(24,24,32,.92)}
+  body.light-mode .lg-glass{background:rgba(255,255,255,.96)}
+}
+
+/* ---- buttons ---- */
+.lg-btn{
+  -webkit-appearance:none; appearance:none; position:relative; isolation:isolate;
+  display:inline-flex; align-items:center; justify-content:center; gap:8px;
+  min-height:46px; padding:0 22px; border:0; border-radius:999px; cursor:pointer;
+  font:600 15px/1 Inter,system-ui,-apple-system,sans-serif; letter-spacing:-.01em;
+  color:var(--lg-text); background:var(--lg-fill-strong);
+  -webkit-backdrop-filter:var(--lg-blur); backdrop-filter:var(--lg-blur);
+  box-shadow:0 1px 0 rgba(255,255,255,.28) inset,0 -1px 0 rgba(0,0,0,.18) inset,0 8px 20px rgba(0,0,0,.28);
+  transition:transform .32s var(--lg-spring),box-shadow .25s var(--lg-ease),background .25s;
+  -webkit-tap-highlight-color:transparent; touch-action:manipulation;
+}
+.lg-btn:hover{transform:translateY(-1px)}
+.lg-btn:active,.lg-btn.is-pressed{transform:scale(.95); transition-duration:.12s}
+.lg-btn:focus-visible{outline:2px solid #fff; outline-offset:3px}
+.lg-btn[disabled],.lg-btn.is-busy{opacity:.55; pointer-events:none}
+.lg-btn-primary{color:#fff; background:var(--lg-grad); box-shadow:0 1px 0 rgba(255,255,255,.45) inset,0 -1px 0 rgba(0,0,0,.2) inset,0 10px 28px rgba(124,58,237,.42)}
+.lg-btn-danger{color:#fff; background:linear-gradient(135deg,#ff5a4f,#ff3b30); box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 10px 26px rgba(255,59,48,.38)}
+.lg-btn-ghost{background:transparent; box-shadow:0 0 0 1px var(--lg-line) inset}
+.lg-btn-icon{width:46px; padding:0; font-size:17px}
+.lg-btn .lg-bubble{position:absolute; z-index:-1; pointer-events:none; border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,#fff,rgba(255,255,255,.55) 45%,rgba(255,255,255,.12));
+  animation:lg-bubble 1s var(--lg-ease) forwards}
+@keyframes lg-bubble{0%{transform:translate(0,0) scale(.4); opacity:0}15%{opacity:1}100%{transform:translate(var(--dx,0),-46px) scale(1); opacity:0}}
+
+/* ---- modal ---- */
+.lg-scrim{position:fixed; inset:0; z-index:9998; display:none; align-items:center; justify-content:center; padding:20px;
+  background:rgba(8,8,14,.58); -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px)}
+.lg-scrim.show,.lg-scrim[style*="flex"]{display:flex}
+.lg-modal{width:min(440px,100%); padding:28px 26px 24px; border-radius:var(--lg-r-lg); text-align:center;
+  animation:lg-pop .42s var(--lg-spring) both}
+.lg-modal h2{margin:0 0 8px; font:700 22px/1.25 Inter,system-ui,sans-serif; letter-spacing:-.02em; color:var(--lg-text)}
+.lg-modal p{margin:0 0 22px; font:400 15px/1.5 Inter,system-ui,sans-serif; color:var(--lg-text-dim)}
+.lg-modal .lg-actions{display:flex; gap:10px; justify-content:center; flex-wrap:wrap}
+.lg-modal .lg-actions .lg-btn{flex:1 1 140px}
+.lg-orb-icon{width:64px; height:64px; margin:0 auto 16px; border-radius:50%; display:grid; place-items:center; font-size:26px; color:#fff;
+  background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.55),rgba(255,255,255,.08) 55%),var(--lg-grad);
+  box-shadow:0 1px 0 rgba(255,255,255,.5) inset,0 12px 30px rgba(124,58,237,.4)}
+.lg-orb-icon.danger{background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.5),rgba(255,255,255,.06) 55%),linear-gradient(135deg,#ff6a5f,#ff3b30); box-shadow:0 12px 30px rgba(255,59,48,.38)}
+@keyframes lg-pop{from{opacity:0; transform:translateY(14px) scale(.94)}to{opacity:1; transform:none}}
+
+/* ---- inputs ---- */
+.lg-input{width:100%; min-height:48px; padding:0 16px; border:0; border-radius:var(--lg-r-sm); outline:0;
+  font:500 15px Inter,system-ui,sans-serif; color:var(--lg-text); background:var(--lg-fill);
+  box-shadow:0 0 0 1px var(--lg-line) inset; transition:box-shadow .2s,background .2s}
+.lg-input:focus{box-shadow:0 0 0 2px var(--lg-blue) inset,0 0 0 5px rgba(77,171,247,.2); background:var(--lg-fill-strong)}
+.lg-input::placeholder{color:var(--lg-text-dim)}
+
+/* ---- toast ---- */
+#toast-stack{position:fixed; z-index:9990; top:calc(env(safe-area-inset-top,0px) + 84px); right:18px; display:flex; flex-direction:column; gap:10px; pointer-events:none; max-width:min(340px,calc(100vw - 28px))}
+.lg-toast{position:relative; display:flex; align-items:center; gap:12px; padding:13px 18px; border-radius:18px;
+  font:500 14px/1.35 Inter,system-ui,sans-serif; color:var(--lg-text);
+  background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.05)),var(--lg-fill);
+  -webkit-backdrop-filter:var(--lg-blur); backdrop-filter:var(--lg-blur); box-shadow:var(--lg-shadow);
+  animation:lg-toast-in .5s var(--lg-spring) both}
+.lg-toast i{font-size:16px; flex:none}
+.lg-toast.out{animation:lg-toast-out .28s ease-in forwards}
+@keyframes lg-toast-in{from{opacity:0; transform:translateX(24px) scale(.9)}to{opacity:1; transform:none}}
+@keyframes lg-toast-out{to{opacity:0; transform:translateX(18px) scale(.94)}}
+@media (max-width:640px){#toast-stack{left:50%; right:auto; transform:translateX(-50%); width:calc(100vw - 28px); top:calc(env(safe-area-inset-top,0px) + 76px)}
+  @keyframes lg-toast-in{from{opacity:0; transform:translateY(-14px) scale(.92)}to{opacity:1; transform:none}}}
+
+@media (prefers-reduced-motion:reduce){
+  .lg-btn,.lg-modal,.lg-toast,.lg-btn .lg-bubble{animation:none!important; transition:none!important}
+}

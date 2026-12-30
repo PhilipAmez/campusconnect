@@ -4081,50 +4081,69 @@
       const modal = document.createElement('div');
       modal.className = 'modal-backdrop visible';
       modal.style.zIndex = '2500';
-      
-      const publicChecked = state.isPublic ? 'checked' : '';
-      const privateChecked = !state.isPublic ? 'checked' : '';
-      
+      const startCode = state.inviteCode || generateChatInviteCode();
       modal.innerHTML = `
         <div class="modal-content">
-          <div class="modal-header">
-            <div class="modal-title">Set Group Privacy</div>
+          <div class="modal-header"><div class="modal-title">Set Group Privacy</div></div>
+          <label style="display:block;margin-bottom:1rem;">
+            <input type="radio" name="privacy" value="true" ${state.isPublic ? 'checked' : ''}> Public (anyone can join)
+          </label>
+          <label style="display:block;">
+            <input type="radio" name="privacy" value="false" ${!state.isPublic ? 'checked' : ''}> Private (members need the group code)
+          </label>
+          <div id="privacyCodeBox" style="display:${state.isPublic ? 'none' : 'block'};margin-top:1rem;">
+            <div style="font-weight:600;margin-bottom:6px;">Group code</div>
+            <div style="display:flex;gap:8px;">
+              <input id="privacyCodeInput" type="text" value="${startCode}" maxlength="12" autocapitalize="characters" autocomplete="off" spellcheck="false"
+                style="flex:1;min-width:0;padding:10px 12px;border-radius:10px;border:1px solid rgba(128,128,128,.4);background:transparent;color:inherit;font-size:18px;font-weight:800;letter-spacing:.15em;text-transform:uppercase;">
+              <button type="button" class="modal-btn cancel" id="privacyCodeNew">New</button>
+            </div>
+            <div id="privacyCodeHint" style="font-size:12px;opacity:.7;margin-top:6px;">4 to 12 letters or numbers. Students must enter this code to join.</div>
           </div>
-          <label style="display: block; margin-bottom: 1rem;">
-            <input type="radio" name="privacy" value="true" ${publicChecked}> Public (Anyone can join)
-          </label>
-          <label style="display: block;">
-            <input type="radio" name="privacy" value="false" ${privateChecked}> Private (Invite-only)
-          </label>
           <div class="modal-actions">
             <button class="modal-btn cancel" onclick="this.closest('.modal-backdrop').remove()">Cancel</button>
             <button class="modal-btn confirm" onclick="updatePrivacy(this)">Save</button>
           </div>
         </div>
       `;
-      
       document.body.appendChild(modal);
+      const box = modal.querySelector('#privacyCodeBox');
+      modal.querySelectorAll('input[name="privacy"]').forEach(r => r.addEventListener('change', () => {
+        box.style.display = modal.querySelector('input[name="privacy"]:checked').value === 'false' ? 'block' : 'none';
+        if (box.style.display === 'block') modal.querySelector('#privacyCodeInput').focus();
+      }));
+      modal.querySelector('#privacyCodeNew').addEventListener('click', () => {
+        modal.querySelector('#privacyCodeInput').value = generateChatInviteCode();
+      });
     }
-    
+
     window.updatePrivacy = async function(btn) {
-      const privacyVal = document.querySelector('input[name="privacy"]:checked').value;
-      const isPublicNew = privacyVal === 'true';
-      
-      try {
-        const { error } = await supabase
-          .from('groups')
-          .update({ is_public: isPublicNew })
-          .eq('id', gid);
-        
-        if (error) throw error;
-        
-        showSuccess('Privacy updated!');
-        location.reload();
-      } catch (error) {
-        showError('Error: ' + error.message);
+      const modal = btn.closest('.modal-backdrop');
+      const isPublicNew = modal.querySelector('input[name="privacy"]:checked').value === 'true';
+      const update = { is_public: isPublicNew };
+      if (!isPublicNew) {
+        const code = (modal.querySelector('#privacyCodeInput').value || '').trim().toUpperCase();
+        if (!/^[A-Z0-9]{4,12}$/.test(code)) {
+          const hint = modal.querySelector('#privacyCodeHint');
+          hint.textContent = 'Use 4 to 12 letters or numbers only.';
+          hint.style.color = '#ff3b30'; hint.style.opacity = '1';
+          return; // keep the dialog open
+        }
+        update.invite_code = code;
       }
-      
-      btn.closest('.modal-backdrop').remove();
+      btn.disabled = true;
+      try {
+        const { error } = await supabase.from('groups').update(update).eq('id', gid);
+        if (error) throw error;
+        state.isPublic = isPublicNew;
+        if (update.invite_code) state.inviteCode = update.invite_code;
+        modal.remove();
+        showSuccess(isPublicNew ? 'Group is now public.' : `Group is now private. Code: ${update.invite_code}`);
+        setTimeout(() => location.reload(), 1600);
+      } catch (error) {
+        btn.disabled = false;
+        showError('Could not update privacy: ' + error.message);
+      }
     };
 
     function generateChatInviteCode() {

@@ -8,7 +8,12 @@
   <script src="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/js/all.min.js"></script>
   <script src="https://download.agora.io/sdk/release/AgoraRTC_N-4.18.2.js"></script>
   <script type="module" src="js/supabaseClient.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="livemeeting.css" />
+  <link rel="stylesheet" href="css/liquid-glass.css" />
+  <link rel="stylesheet" href="css/livemeeting-glass.css" />
+  <script src="js/liquid-glass.js" defer></script>
   <script>
     // Fix: Define missing initializeAIKey function to prevent ReferenceError
     window.initializeAIKey = async function() {
@@ -23,30 +28,32 @@
 
   <!-- Loading Overlay -->
   <div id="loading-overlay">
-    <i class="fas fa-circle-notch fa-spin" style="font-size: 48px; color: var(--accent-blue); margin-bottom: 20px;"></i>
-    <h2 style="margin: 0; color: var(--text-color);">Joining Class...</h2>
-    <p id="loading-status" style="margin-top: 10px; opacity: 0.7;">Initializing secure session</p>
+    <div class="lg-spinner" aria-hidden="true"></div>
+    <h2 style="margin: 0; color: var(--text-color);">Joining class</h2>
+    <p id="loading-status" style="margin-top: 10px;">Initializing secure session</p>
   </div>
 
-  <!-- Critical Error Modal -->
-  <div id="error-modal">
-    <div class="error-content">
-      <i class="fas fa-exclamation-triangle" style="font-size: 48px; color: var(--red); margin-bottom: 20px;"></i>
-      <h2 style="margin: 0 0 10px;">Connection Failed</h2>
-      <p id="error-message" style="opacity: 0.8; margin-bottom: 20px;">Unable to connect to the live session.</p>
-      <button onclick="rejoinSession()" style="padding: 10px 20px; background: var(--accent-blue); border: none; border-radius: 8px; color: white; cursor: pointer;">Rejoin Session</button>
-      <button onclick="window.location.href=window.exitDestination ? window.exitDestination() : 'dashboard.html'" style="padding: 10px 20px; background: transparent; border: 1px solid var(--text-color); border-radius: 8px; color: var(--text-color); cursor: pointer; margin-left: 10px;">Go Back</button>
+  <!-- Critical Error Modal (only shown when automatic reconnecting has failed) -->
+  <div id="error-modal" role="alertdialog" aria-modal="true" aria-labelledby="error-title">
+    <div class="error-content" style="text-align:center">
+      <div class="lg-orb-icon danger" aria-hidden="true"><i class="fas fa-wifi"></i></div>
+      <h2 id="error-title">Can't reach the class</h2>
+      <p id="error-message" style="margin-bottom: 22px;">Unable to connect to the live session.</p>
+      <div class="lg-actions">
+        <button class="lg-btn lg-btn-primary" onclick="rejoinSession()">Rejoin class</button>
+        <button class="lg-btn lg-btn-ghost" onclick="window.location.href=window.exitDestination ? window.exitDestination() : 'dashboard.html'">Leave</button>
+      </div>
     </div>
   </div>
 
-  <!-- Styled Confirmation Modal -->
-  <div id="confirmation-modal" style="position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7); z-index: 9999; display: none; align-items: center; justify-content: center;">
-    <div style="background: var(--glass-bg); backdrop-filter: var(--glass-blur); border: 1px solid var(--glass-border); padding: 30px; border-radius: 20px; text-align: center; max-width: 400px; box-shadow: var(--shadow);">
-      <h2 id="modal-title" style="margin: 0 0 15px; font-size: 24px; color: var(--text-color);">Confirm Action</h2>
-      <p id="modal-message" style="opacity: 0.8; margin-bottom: 25px;">Are you sure?</p>
-      <div style="display: flex; gap: 10px; justify-content: center;">
-        <button id="modal-cancel" style="padding: 12px 24px; background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 12px; color: var(--text-color); cursor: pointer; font-weight: 600; transition: all 0.2s;">Cancel</button>
-        <button id="modal-confirm" style="padding: 12px 24px; background: var(--accent-blue); border: none; border-radius: 12px; color: white; cursor: pointer; font-weight: 600; transition: all 0.2s;">Confirm</button>
+  <!-- Confirmation Modal -->
+  <div id="confirmation-modal" style="position: fixed; inset: 0; z-index: 9999; display: none; align-items: center; justify-content: center;" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="lg-modal">
+      <h2 id="modal-title">Confirm action</h2>
+      <p id="modal-message">Are you sure?</p>
+      <div class="lg-actions">
+        <button id="modal-cancel" class="lg-btn lg-btn-ghost">Cancel</button>
+        <button id="modal-confirm" class="lg-btn lg-btn-primary">Confirm</button>
       </div>
     </div>
   </div>
@@ -75,7 +82,7 @@
         </select>
       </div>
 
-      <button id="join-btn" style="width: 100%; padding: 14px; border-radius: 12px; background: linear-gradient(135deg, var(--accent-blue), var(--accent-purple)); color: white; border: none; font-weight: 600; cursor: pointer; font-size: 16px;">
+      <button id="join-btn" class="lg-btn lg-btn-primary" style="width: 100%; min-height: 52px; font-size: 16px;">
         Join Class
       </button>
     </div>
@@ -260,7 +267,7 @@
       <div id="waiting-spinner" style="margin-top: 20px; font-size: 24px; letter-spacing: 4px;">
         <i class="fas fa-spinner fa-spin"></i>
       </div>
-      <button id="request-join-btn" onclick="submitJoinRequest()" style="margin-top: 20px; padding: 14px 28px; background: linear-gradient(135deg, var(--accent-blue), var(--accent-purple)); color: white; border: none; border-radius: 12px; font-weight: 600; cursor: pointer; font-size: 16px;">Request to Join</button>
+      <button id="request-join-btn" class="lg-btn lg-btn-primary" onclick="submitJoinRequest()" style="margin-top: 20px; min-height: 50px; font-size: 16px;">Request to join</button>
     </div>
   </div>
 
@@ -327,12 +334,10 @@
       </div>
       
       <div style="display: flex; gap: 12px; margin-top: 20px;">
-        <button onclick="exportAttendance()" style="flex: 1; padding: 12px; border-radius: 12px; background: linear-gradient(135deg, var(--accent-blue), var(--accent-purple)); color: white; border: none; font-weight: 600; cursor: pointer;">
-          <i class="fas fa-download" style="margin-right: 8px;"></i> Export CSV
+        <button class="lg-btn lg-btn-primary" onclick="exportAttendance()" style="flex: 1;">
+          <i class="fas fa-download"></i> Export CSV
         </button>
-        <button onclick="closeAttendanceModal()" style="padding: 12px 24px; border-radius: 12px; background: var(--glass-bg); color: var(--text-color); border: 1px solid var(--glass-border); cursor: pointer;">
-          Close
-        </button>
+        <button class="lg-btn lg-btn-ghost" onclick="closeAttendanceModal()">Close</button>
       </div>
     </div>
   </div>
@@ -373,7 +378,7 @@
       <h2 style="margin: 20px 0 10px; color: var(--text-color);">Screen Sharing Starting</h2>
       <p style="opacity: 0.8; margin-bottom: 20px; color: var(--text-color);">Your screen will be shared with the class in:</p>
       <div class="countdown" id="countdown">3</div>
-      <button onclick="cancelScreenShare()" style="margin-top: 20px; padding: 12px 24px; border-radius: 20px; background: var(--glass-bg); border: 1px solid var(--glass-border); color: var(--text-color); cursor: pointer;">Cancel</button>
+      <button class="lg-btn lg-btn-ghost" onclick="cancelScreenShare()" style="margin-top: 20px;">Cancel</button>
     </div>
   </div>
 

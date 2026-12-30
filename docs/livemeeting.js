@@ -112,6 +112,12 @@ async function canAccess(feature, opts) {
       hardCameraLock: false,
       spotlightImmune: true,
       isIntentionalLeave: false,
+      isRejoining: false,
+      reconnectAttempts: 0,
+      reconnectTimer: null,
+      tileLocks: new Map(),
+      leaveTimers: new Map(),
+      joinedOnce: false,
       mediaRequests: [],
       whiteboardState: [],
       whiteboardLocked: false,
@@ -580,7 +586,7 @@ async function canAccess(feature, opts) {
         }).catch(err => console.log('Whiteboard batch sync:', err));
         state.drawingCommands = [];
       }
-    }, 250); // 250 ms (was 100): with ~200 viewers each batch is delivered 200 times, so 4 batches/s keeps drawing well under Supabase Realtime's message-rate limit
+    }, 100);
 
     // ============= CONTROL BAR BUTTONS =============
     const buttons = document.querySelectorAll('#control-bar .ctrl-btn');
@@ -2703,7 +2709,6 @@ async function canAccess(feature, opts) {
     }
 
     function endCall() {
-      state.isIntentionalLeave = true;
       if (state.waitingRoomInterval) clearInterval(state.waitingRoomInterval);
       const title = state.isHost ? 'End Class for All?' : 'Leave Class?';
       const message = state.isHost 
@@ -2714,6 +2719,8 @@ async function canAccess(feature, opts) {
         title,
         message,
         async () => {
+          state.isIntentionalLeave = true;
+          if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
           showNotification(state.isHost ? 'Ending class...' : 'Leaving class...', 'end');
           
           // If host, clear the waiting room/meeting requests for this session
@@ -2753,40 +2760,153 @@ async function canAccess(feature, opts) {
       );
     }
 
-    async function rejoinSession() {
-      const gid = new URLSearchParams(window.location.search).get('groupId');
-      if (!gid || !state.currentUser) {
-        window.location.reload();
+    // ---- Connection handling -------------------------------------------
+    // The SDK already retries by itself (RECONNECTING). It only reports
+    // DISCONNECTED once it has given up. We then rejoin automatically,
+    // quietly, with backoff, and only ask the person for help if several
+    // attempts in a row fail.
+    function setConnUI(mode, text) {
+      let pill = document.getElementById('conn-pill');
+      if (!pill) {
+        pill = document.createElement('div');
+        pill.id = 'conn-pill';
+        pill.setAttribute('role', 'status');
+        pill.setAttribute('aria-live', 'polite');
+        pill.innerHTML = '<span class="conn-dot"></span><span class="conn-text"></span>';
+        document.body.appendChild(pill);
+      }
+      document.body.classList.toggle('is-reconnecting', mode === 'reconnecting');
+      if (mode === 'ok') { pill.classList.remove('show', 'reconnecting', 'offline'); return; }
+      pill.querySelector('.conn-text').textContent = text || '';
+      pill.classList.toggle('reconnecting', mode === 'reconnecting');
+      pill.classList.toggle('offline', mode === 'offline');
+      pill.classList.add('show');
+    }
+
+    function handleConnectionState(cur, prev) {
+      if (state.isIntentionalLeave) return;
+      if (cur === 'RECONNECTING') {
+        setConnUI('reconnecting', 'Connection lost. Reconnecting\u2026');
+      } else if (cur === 'CONNECTED') {
+        if (prev === 'RECONNECTING') {
+          setConnUI('ok');
+          showNotification('Back online', 'check');
+          pruneStaleTiles();
+        } else {
+          setConnUI('ok');
+        }
+        document.getElementById('error-modal').style.display = 'none';
+      } else if (cur === 'DISCONNECTED') {
+        scheduleAutoRejoin('disconnected');
+      }
+    }
+
+    function scheduleAutoRejoin(why) {
+      if (state.isIntentionalLeave || state.isRejoining || state.reconnectTimer) return;
+      if (!state.currentUser || !state.joinedOnce) return;
+      const n = state.reconnectAttempts;
+      if (n >= 6) {
+        setConnUI('ok');
+        showCriticalError("We couldn't get you back into the class automatically. Check your internet connection, then tap Rejoin.");
         return;
       }
-      
+      if (!navigator.onLine) {
+        setConnUI('offline', "You're offline. We'll reconnect when you're back.");
+        return; // the 'online' listener calls this again
+      }
+      setConnUI('reconnecting', n === 0 ? 'Reconnecting\u2026' : `Reconnecting\u2026 (attempt ${n + 1})`);
+      const delay = Math.min(800 * Math.pow(2, n), 8000);
+      state.reconnectTimer = setTimeout(async () => {
+        state.reconnectTimer = null;
+        await performRejoin({ silent: true });
+      }, delay);
+    }
+
+    async function performRejoin(o = {}) {
+      if (state.isRejoining) return false;
+      const gid = new URLSearchParams(window.location.search).get('groupId');
+      if (!gid || !state.currentUser) { window.location.reload(); return false; }
+      state.isRejoining = true;
       state.isIntentionalLeave = false;
+      if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+      const silent = !!o.silent;
       document.getElementById('error-modal').style.display = 'none';
-      const loadingOverlay = document.getElementById('loading-overlay');
-      if (loadingOverlay) {
-          loadingOverlay.classList.remove('hidden');
-          const status = document.getElementById('loading-status');
-          if (status) status.textContent = "Rejoining session...";
+      if (!silent) {
+        setConnUI('reconnecting', 'Rejoining\u2026');
       }
-      
+      let ok = false;
       try {
-        if (state.client) {
-            state.client.removeAllListeners();
-            await state.client.leave().catch(e => console.warn("Leave failed", e));
+        ok = await initAgora(gid, state.currentUser.id, state.currentUser.name, { silent: true });
+        if (ok) {
+          // A student who was speaking before the drop goes back on stage.
+          if (!state.isHost && (state.isMicOn || state.isCameraOn) && state.localAudioTrack && state.localVideoTrack) {
+            await ensureCanPublish();
+          }
+          setConnUI('ok');
+          showNotification('Back in the class', 'check');
+          setTimeout(pruneStaleTiles, 4000);
+        } else {
+          state.reconnectAttempts += 1;
         }
-        
-        if (state.localAudioTrack) { state.localAudioTrack.close(); state.localAudioTrack = null; }
-        if (state.localVideoTrack) { state.localVideoTrack.close(); state.localVideoTrack = null; }
-        
-        document.getElementById('video-container').innerHTML = '';
-        state.renderedVideoTiles.clear();
-        state.remoteUsers = {};
-        
-        await initAgora(gid, state.currentUser.id, state.currentUser.name);
       } catch (e) {
-        console.error("Rejoin failed", e);
-        window.location.reload();
+        console.error('Rejoin failed', e);
+        state.reconnectAttempts += 1;
+      } finally {
+        state.isRejoining = false;
       }
+      if (!ok) {
+        if (silent) scheduleAutoRejoin('retry');
+        else showCriticalError("Still can't connect. Check your internet connection and try again.");
+      }
+      return ok;
+    }
+
+    // Manual button in the error dialog.
+    async function rejoinSession() {
+      state.reconnectAttempts = 0;
+      await performRejoin({ silent: false });
+    }
+
+    window.addEventListener('online', () => {
+      if (state.isIntentionalLeave || !state.joinedOnce) return;
+      const s = state.client?.connectionState;
+      if (s === 'DISCONNECTED' || s === 'DISCONNECTING' || !state.client) {
+        state.reconnectAttempts = 0;
+        scheduleAutoRejoin('online');
+      } else {
+        setConnUI('ok');
+      }
+    });
+    window.addEventListener('offline', () => {
+      if (state.isIntentionalLeave || !state.joinedOnce) return;
+      setConnUI('offline', "You're offline. We'll reconnect when you're back.");
+    });
+    // Coming back to the tab (phone unlocked, app switched back): if the
+    // connection died while hidden, start recovering straight away.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || state.isIntentionalLeave || !state.joinedOnce) return;
+      const s = state.client?.connectionState;
+      if (s === 'DISCONNECTED') { state.reconnectAttempts = 0; scheduleAutoRejoin('visible'); }
+    });
+
+    // ---- Roster toasts, merged so a busy class doesn't spam --------------
+    const rosterBuf = { joined: [], left: [], dropped: [], timer: null };
+    function queueRosterToast(kind, name) {
+      rosterBuf[kind].push(name);
+      if (rosterBuf.timer) return;
+      rosterBuf.timer = setTimeout(() => {
+        rosterBuf.timer = null;
+        const fmt = (arr, verb) => {
+          if (!arr.length) return;
+          const first = arr[0];
+          const msg = arr.length === 1 ? `${first} ${verb}` : `${first} and ${arr.length - 1} other${arr.length > 2 ? 's' : ''} ${verb}`;
+          showNotification(msg, verb === 'joined' ? 'user' : 'info');
+          arr.length = 0;
+        };
+        fmt(rosterBuf.joined, 'joined');
+        fmt(rosterBuf.left, 'left');
+        fmt(rosterBuf.dropped, 'lost connection');
+      }, 1800);
     }
 
     function showConfirmationModal(title, message, callback) {
@@ -2844,81 +2964,49 @@ async function canAccess(feature, opts) {
       }
     }
 
+    const TOAST_ICONS = {
+      recording: ['circle-dot', 'var(--red)'], hand: ['hand', 'var(--accent-yellow)'], mic: ['microphone', 'var(--accent-green)'],
+      camera: ['video', 'var(--accent-green)'], ai: ['robot', 'var(--accent-purple)'], theme: ['palette', 'var(--accent-purple)'],
+      user: ['user', 'var(--accent-blue)'], share: ['desktop', 'var(--accent-blue)'], end: ['phone-slash', 'var(--red)'],
+      download: ['download', 'var(--accent-green)'], link: ['link', 'var(--accent-blue)'], check: ['circle-check', 'var(--accent-green)'],
+      spotlight: ['star', 'var(--accent-yellow)'], error: ['triangle-exclamation', 'var(--red)'], info: ['circle-info', 'var(--accent-blue)']
+    };
+    let lastToast = { msg: '', at: 0 };
     function showNotification(message, type = 'info') {
-      if ('Notification' in window && Notification.permission === 'granted') {
+      const now = Date.now();
+      if (message === lastToast.msg && now - lastToast.at < 2500) return; // identical repeat
+      lastToast = { msg: message, at: now };
+
+      // Only use the system notification when the tab isn't in front.
+      if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
         try {
-          new Notification('PeerLoom', {
-            body: message,
-            icon: '/favicon.ico',
-            badge: '/favicon.ico',
-            tag: 'peerloom-notification'
-          });
+          new Notification('PeerLoom', { body: message, icon: '/favicon.ico', tag: 'peerloom-notification' });
           playNotificationSound();
-        } catch (error) {
-          console.log('Notification error:', error);
-        }
+        } catch (error) { console.log('Notification error:', error); }
       }
 
-      const notification = document.createElement('div');
-      notification.style.cssText = `
-        position: fixed;
-        top: 80px;
-        right: 20px;
-        background: var(--glass-bg);
-        backdrop-filter: var(--glass-blur);
-        border: 1px solid var(--glass-border);
-        padding: 14px 20px;
-        border-radius: 16px;
-        box-shadow: var(--shadow);
-        z-index: 3000;
-        animation: slideIn 0.3s ease-out;
-        max-width: 300px;
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        color: var(--text-color);
-      `;
-      
-      let icon = 'info-circle';
-      let iconColor = 'var(--accent-blue)';
-      
-      switch(type) {
-        case 'recording': icon = 'circle-dot'; iconColor = 'var(--red)'; break;
-        case 'hand': icon = 'hand'; iconColor = 'var(--accent-yellow)'; break;
-        case 'mic': icon = 'microphone'; iconColor = 'var(--accent-green)'; break;
-        case 'camera': icon = 'video'; iconColor = 'var(--accent-green)'; break;
-        case 'ai': icon = 'robot'; iconColor = 'var(--accent-purple)'; break;
-        case 'theme': icon = 'palette'; iconColor = 'var(--accent-purple)'; break;
-        case 'user': icon = 'user'; iconColor = 'var(--accent-blue)'; break;
-        case 'share': icon = 'desktop'; iconColor = 'var(--accent-blue)'; break;
-        case 'end': icon = 'phone-slash'; iconColor = 'var(--red)'; break;
-        case 'download': icon = 'download'; iconColor = 'var(--accent-green)'; break;
-        case 'link': icon = 'link'; iconColor = 'var(--accent-blue)'; break;
-        case 'check': icon = 'check-circle'; iconColor = 'var(--accent-green)'; break;
-        case 'spotlight': icon = 'star'; iconColor = 'var(--accent-yellow)'; break;
+      let stack = document.getElementById('toast-stack');
+      if (!stack) {
+        stack = document.createElement('div');
+        stack.id = 'toast-stack';
+        stack.setAttribute('role', 'status');
+        stack.setAttribute('aria-live', 'polite');
+        document.body.appendChild(stack);
       }
-      
-      // message often embeds another participant's display name (join/leave/
-      // network events below) — that name is their own profile data, fully
-      // under their control, so it has to be escaped before going into
-      // innerHTML or a crafted name would run as script for everyone else
-      // currently in the call who sees the toast.
-      notification.innerHTML = `
-        <i class="fas fa-${icon}" style="color: ${iconColor}; font-size: 18px;"></i>
-        <span>${escapeHtml(message)}</span>
-      `;
-      
-      document.body.appendChild(notification);
-      
+      while (stack.children.length >= 3) stack.firstElementChild.remove();
+
+      const [icon, color] = TOAST_ICONS[type] || TOAST_ICONS.info;
+      const t = document.createElement('div');
+      t.className = 'lg-toast';
+      // messages can embed another participant's display name, which that
+      // person controls, so it is always escaped
+      t.innerHTML = `<i class="fas fa-${icon}" style="color:${color}"></i><span>${escapeHtml(message)}</span>`;
+      stack.appendChild(t);
       setTimeout(() => {
-        notification.style.animation = 'slideOut 0.3s ease-out';
-        setTimeout(() => {
-          document.body.removeChild(notification);
-        }, 300);
-      }, 3000);
+        t.classList.add('out');
+        setTimeout(() => t.remove(), 280);
+      }, 3200);
     }
-
-
 
     // ============= HOME BUTTON =============
     // Deliberately separate from "Leave"/"End Call": Home always goes to
@@ -2945,17 +3033,17 @@ async function canAccess(feature, opts) {
     });
 
     // ============= AGORA VIDEO LOGIC WITH 10,000 USER FIXES =============
-    async function initAgora(channelName, uid, userName) {
+    async function initAgora(channelName, uid, userName, opts = {}) {
       updateLoadingStatus("Checking system requirements...");
       
       if (!state.agoraAppId) {
         showCriticalError("Configuration Error: Agora App ID is missing.");
-        return;
+        return false;
       }
 
       if (!AgoraRTC.checkSystemRequirements()) {
         showNotification("Your browser does not support video calling.", "end");
-        return;
+        return false;
       }
 
       // "rtc" mode treats every participant as an equal peer — it's built
@@ -2966,64 +3054,52 @@ async function canAccess(feature, opts) {
       // join as "audience" (receive-only by default, at a fraction of the
       // resource cost), with Agora's network fanning the stream out to
       // everyone instead of each viewer connecting to each other.
+      // Never leave a previous client (and its listeners) alive: two live
+      // clients with the same uid is what made one person show up twice
+      // after a network drop.
+      if (state.client) {
+        const old = state.client;
+        state.client = null;
+        try { old.removeAllListeners(); } catch (_) {}
+        try { await old.leave(); } catch (_) {}
+      }
       state.client = AgoraRTC.createClient({ mode: "live", codec: "vp8" });
+      const thisClient = state.client;
       await state.client.setClientRole(state.isHost ? "host" : "audience");
 
       state.client.on("user-published", handleUserPublished);
       state.client.on("user-unpublished", handleUserUnpublished);
       
       state.client.on("user-joined", (user) => {
-        // SPOTLIGHT IMMUNITY: Don't change spotlight when users join
-        if (state.spotlightUserId && state.spotlightImmune) return;
-        
-        let student = state.students.find(s => s.id === user.uid);
-        const name = student?.name || `User ${user.uid.slice(0, 8)}`;
-        showNotification(`${name} joined the meeting`, 'user');
+        // They are (back) in the channel: cancel any pending removal of
+        // their tile so a quick network blip never flickers or duplicates.
+        cancelTileRemoval(user.uid);
+        if (!state.isHost) return; // students don't need a toast for every join
+        const student = state.students.find(s => s.id === user.uid);
+        queueRosterToast('joined', student?.name || 'A student');
       });
 
       state.client.on("user-left", (user, reason) => {
-        // SPOTLIGHT IMMUNITY: Don't change spotlight when users leave
-        if (state.spotlightUserId && state.spotlightImmune) {
-          // Just remove the tile if it's not the spotlight user
-          if (user.uid !== state.spotlightUserId) {
-            const tile = document.getElementById(`tile-${user.uid}`);
-            if (tile) tile.remove();
-            state.renderedVideoTiles.delete(user.uid);
-          }
-        } else {
-          const tile = document.getElementById(`tile-${user.uid}`);
-          if (tile) tile.remove();
-          state.renderedVideoTiles.delete(user.uid);
-        }
-        
-        // Remove from raised hands
-        if (state.raisedHands.has(user.uid)) {
-          state.raisedHands.delete(user.uid);
-        }
-        
-        // Remove from promoted speakers
-        state.promotedSpeakers.delete(user.uid);
-        
-        let student = state.students.find(s => s.id === user.uid);
-        const name = student?.name || `User ${user.uid.slice(0, 8)}`;
-        
-        if (reason === "ServerTimeOut") {
-           showNotification(`${name} dropped due to network timeout`, "info");
-        } else {
-           showNotification(`${name} left the meeting`, "end");
+        const uid = user.uid;
+        // Don't remove right away. When someone's network drops and they
+        // come straight back with the same id, the old session's "left"
+        // event can arrive AFTER the new session's "joined" event; removing
+        // immediately would delete the fresh tile (or leave two behind).
+        // A short grace period, cancelled by a re-join, fixes both.
+        scheduleTileRemoval(uid, reason === 'Quit' ? 1200 : 7000);
+
+        if (state.raisedHands.has(uid)) state.raisedHands.delete(uid);
+        state.promotedSpeakers.delete(uid);
+
+        if (state.isHost) {
+          const student = state.students.find(s => s.id === uid);
+          queueRosterToast(reason === 'ServerTimeOut' ? 'dropped' : 'left', student?.name || 'A student');
         }
       });
 
       state.client.on("connection-state-change", (curState, prevState) => {
-        if (curState === "RECONNECTING") {
-          showNotification("Connection lost. Reconnecting...", "info");
-          document.getElementById('video-container').style.opacity = "0.5";
-        } else if (curState === "CONNECTED" && prevState === "RECONNECTING") {
-          showNotification("Connection restored", "info");
-          document.getElementById('video-container').style.opacity = "1";
-        } else if (curState === "DISCONNECTED" && !state.isIntentionalLeave) {
-          showCriticalError("Connection lost. Please rejoin.");
-        }
+        if (state.client !== thisClient) return; // stale client
+        handleConnectionState(curState, prevState);
       });
 
       state.client.on("network-quality", (stats) => {
@@ -3094,24 +3170,31 @@ async function canAccess(feature, opts) {
         } else {
           // Host always has tracks and publishes immediately.
           try {
-            updateLoadingStatus("Accessing camera and microphone...");
-            [state.localAudioTrack, state.localVideoTrack] = await requestMediaWithRetry(2, 500);
-            state.localAudioTrack.setEnabled(true);
-            state.localVideoTrack.setEnabled(true);
-            state.isMicOn = true;
-            state.isCameraOn = true;
+            if (state.localAudioTrack && state.localVideoTrack) {
+              // Rejoin after a drop: keep the devices the host already has
+              // open, and keep their mic/camera on or off exactly as it was.
+              state.localAudioTrack.setEnabled(!!state.isMicOn);
+              state.localVideoTrack.setEnabled(!!state.isCameraOn);
+            } else {
+              updateLoadingStatus("Accessing camera and microphone...");
+              [state.localAudioTrack, state.localVideoTrack] = await requestMediaWithRetry(2, 500);
+              state.localAudioTrack.setEnabled(true);
+              state.localVideoTrack.setEnabled(true);
+              state.isMicOn = true;
+              state.isCameraOn = true;
+            }
             await state.client.publish([state.localAudioTrack, state.localVideoTrack]);
           } catch (permError) {
             if (permError.name === 'NotAllowedError') {
               showNotification("Microphone/Camera access denied. Please check browser settings.", "end");
-              return;
+              return false;
             }
             throw permError;
           }
         }
         
         const container = document.getElementById('video-container');
-        const hostTile = document.getElementById('host-tile');
+        const hostTile = document.getElementById('host-tile') || (state.isHost ? document.getElementById(`tile-${uid}`) : null);
         
         if (state.isHost && hostTile) {
           hostTile.id = `tile-${uid}`;
@@ -3156,7 +3239,9 @@ async function canAccess(feature, opts) {
           const player = hostTile.querySelector(`#player-${uid}`);
           if (player) player.style.opacity = state.isCameraOn ? '1' : '0';
         } else {
-          // Create video tile for self (student view)
+          // Create video tile for self (student view). Remove any earlier
+          // copy first so a rejoin can never leave two of "you".
+          document.querySelectorAll(`[id="tile-${uid}"]`).forEach(el => el.remove());
           const localPlayerDiv = createVideoTile(uid, userName + " (You)", true, state.currentUser.photo);
           if (localPlayerDiv) {
             container.appendChild(localPlayerDiv);
@@ -3202,7 +3287,7 @@ async function canAccess(feature, opts) {
           }
         }
         
-        showNotification("Connected to video stream", "camera");
+        if (!opts.silent) showNotification("Connected to video stream", "camera");
         
         if (loadingOverlay) loadingOverlay.classList.add('hidden');
 
@@ -3210,7 +3295,7 @@ async function canAccess(feature, opts) {
         startSpeakingDetection();
 
         // Host Welcome Message
-        if (state.isHost) {
+        if (state.isHost && !opts.silent) {
           const overlay = document.getElementById('waiting-room-overlay');
           if (overlay) {
             const content = overlay.querySelector('.waiting-content');
@@ -3231,9 +3316,20 @@ async function canAccess(feature, opts) {
         }
       }
 
+      state.reconnectAttempts = 0;
+      state.joinedOnce = true;
+      updateGridLayout();
+      return true;
+
       } catch (error) {
         console.error("Agora Error:", error);
         if (loadingOverlay) loadingOverlay.classList.add('hidden');
+        if (opts.silent) {
+          // Automatic reconnect: report failure to the caller, which will
+          // retry with backoff instead of popping a dialog.
+          try { state.client.leave(); } catch (_) {}
+          return false;
+        }
         if (error.message === "JOIN_TIMEOUT") {
           // Best-effort cleanup of the connection attempt that's still
           // hanging in the background so a retry doesn't collide with it.
@@ -3248,6 +3344,7 @@ async function canAccess(feature, opts) {
         } else {
           showCriticalError("Connection failed: " + error.message);
         }
+        return false;
       }
     }
 
@@ -3366,41 +3463,39 @@ async function canAccess(feature, opts) {
       return div;
     }
 
-    async function handleUserPublished(user, mediaType) {
+    // ---- Tiles: exactly one per person -------------------------------
+    // A person's audio and video arrive as two separate "published" events.
+    // Both used to build a tile while waiting for a profile lookup, so
+    // each made one: a person with a camera and a mic showed up twice.
+    // ensureRemoteTile() is single-flight per uid, and re-checks the DOM
+    // right before inserting.
+    function ensureRemoteTile(user) {
+      const uid = user.uid;
+      const existing = document.getElementById(`tile-${uid}`);
+      if (existing) return Promise.resolve(existing);
+      if (state.tileLocks.has(uid)) return state.tileLocks.get(uid);
 
-      await state.client.subscribe(user, mediaType);
-
-      // Ensure tile exists for any media type
-      const container = document.getElementById('video-container');
-      let tile = document.getElementById(`tile-${user.uid}`);
-      
-      if (!tile) {
-        let name = `User ${user.uid.slice(0,4)}`;
-        const isHostUser = (user.uid === state.hostId);
+      const p = (async () => {
+        const container = document.getElementById('video-container');
+        let name = `User ${String(uid).slice(0, 4)}`;
+        let tile = null;
+        const isHostUser = (uid === state.hostId);
 
         if (isHostUser) {
           name = state.hostName || 'Host';
           const placeholder = document.getElementById('host-tile');
           if (placeholder) {
             tile = placeholder;
-            tile.id = `tile-${user.uid}`;
+            tile.id = `tile-${uid}`;
             tile.innerHTML = '';
-            
             const ph = document.createElement('div');
             ph.className = 'video-placeholder';
             ph.innerHTML = '<i class="fas fa-crown" style="font-size: 36px; color: white;"></i>';
             tile.appendChild(ph);
-
             const playerContainer = document.createElement('div');
-            playerContainer.id = `player-${user.uid}`;
-            playerContainer.style.width = '100%';
-            playerContainer.style.height = '100%';
-            playerContainer.style.position = 'absolute';
-            playerContainer.style.top = '0';
-            playerContainer.style.left = '0';
-            playerContainer.style.zIndex = '1';
+            playerContainer.id = `player-${uid}`;
+            playerContainer.style.cssText = 'width:100%;height:100%;position:absolute;top:0;left:0;z-index:1;';
             tile.appendChild(playerContainer);
-            
             const nameTag = document.createElement('div');
             nameTag.className = 'name-tag';
             nameTag.style.zIndex = '2';
@@ -3410,45 +3505,124 @@ async function canAccess(feature, opts) {
         }
 
         if (!tile) {
-          const student = state.students.find(s => s.id === user.uid);
+          const student = state.students.find(s => s.id === uid);
           let photo = student?.photo;
-          
           if (student) {
             name = student.name;
           } else {
-            const { data: profile } = await supabase.from('profiles').select('full_name, username, profile_photo').eq('id', user.uid).single();
-            if (profile) {
-              name = profile.full_name || profile.username;
-              photo = profile.profile_photo;
-            }
+            try {
+              const { data: profile } = await supabase.from('profiles').select('full_name, username, profile_photo').eq('id', uid).single();
+              if (profile) {
+                name = profile.full_name || profile.username;
+                photo = profile.profile_photo;
+              }
+            } catch (_) {}
           }
-          
-          tile = createVideoTile(user.uid, name, false, photo);
-          if (tile) {
-            container.appendChild(tile);
-          }
+          // Someone else may have built it while we waited on the lookup.
+          const raced = document.getElementById(`tile-${uid}`);
+          if (raced) return raced;
+          tile = createVideoTile(uid, name, false, photo);
+          if (tile) container.appendChild(tile);
         }
-        
+
         if (tile) {
-          updateAttendance({ id: user.uid, name: name });
-          state.remoteUsers[user.uid] = user;
+          updateAttendance({ id: uid, name });
+          state.remoteUsers[uid] = user;
+          dedupeTiles();
+          updateGridLayout();
         }
+        return tile;
+      })().finally(() => state.tileLocks.delete(uid));
+
+      state.tileLocks.set(uid, p);
+      return p;
+    }
+
+    // Safety net: if two tiles with the same id ever exist, keep the one
+    // that already has a live video element (else the first) and drop the rest.
+    function dedupeTiles() {
+      const seen = new Map();
+      document.querySelectorAll('#video-container [id^="tile-"]').forEach(el => {
+        const prev = seen.get(el.id);
+        if (!prev) { seen.set(el.id, el); return; }
+        const keep = (el.querySelector('video') && !prev.querySelector('video')) ? el : prev;
+        const drop = keep === el ? prev : el;
+        if (drop.parentNode) drop.remove();
+        seen.set(el.id, keep);
+      });
+    }
+
+    function scheduleTileRemoval(uid, delay) {
+      cancelTileRemoval(uid);
+      const t = setTimeout(() => {
+        state.leaveTimers.delete(uid);
+        // They may have come back through a different path; trust the SDK.
+        const stillHere = state.client && (state.client.remoteUsers || []).some(u => u.uid === uid && (u.hasVideo || u.hasAudio));
+        if (stillHere) return;
+        if (state.spotlightUserId === uid && state.spotlightImmune) return;
+        document.querySelectorAll(`[id="tile-${uid}"]`).forEach(el => el.remove());
+        state.renderedVideoTiles.delete(uid);
+        delete state.remoteUsers[uid];
+        updateGridLayout();
+      }, delay);
+      state.leaveTimers.set(uid, t);
+    }
+    function cancelTileRemoval(uid) {
+      const t = state.leaveTimers.get(uid);
+      if (t) { clearTimeout(t); state.leaveTimers.delete(uid); }
+    }
+
+    // Drop tiles of people who left while *we* were disconnected (the SDK
+    // doesn't replay "left" events for that period).
+    function pruneStaleTiles() {
+      if (!state.client) return;
+      const live = new Set((state.client.remoteUsers || []).map(u => String(u.uid)));
+      document.querySelectorAll('#video-container [id^="tile-"]').forEach(el => {
+        const uid = el.id.slice(5);
+        if (uid === String(state.currentUser?.id)) return;
+        if (!live.has(uid)) { el.remove(); state.renderedVideoTiles.delete(uid); delete state.remoteUsers[uid]; }
+      });
+      updateGridLayout();
+    }
+
+    // Lets CSS pick a layout that suits the number of people (1, 2, 3, 4, 5-6, 7+).
+    function updateGridLayout() {
+      const c = document.getElementById('video-container');
+      if (!c) return;
+      const n = c.querySelectorAll(':scope > .video-tile').length;
+      c.dataset.count = n >= 13 ? 'many' : String(n);
+      document.body.classList.toggle('lg-solo', n <= 1);
+    }
+
+    (function watchGrid() {
+      const c = document.getElementById('video-container');
+      if (c && 'MutationObserver' in window) new MutationObserver(updateGridLayout).observe(c, { childList: true });
+      updateGridLayout();
+    })();
+
+    async function handleUserPublished(user, mediaType) {
+      cancelTileRemoval(user.uid);
+      try {
+        await state.client.subscribe(user, mediaType);
+      } catch (e) {
+        console.warn('subscribe failed', user.uid, mediaType, e);
+        return;
       }
 
+      const tile = await ensureRemoteTile(user);
+
       if (mediaType === 'video') {
-        console.log(`Subscribing to video of user ${user.uid}`);
-        if (tile) {
-          user.videoTrack.play(`player-${user.uid}`);
+        if (tile && user.videoTrack) {
+          const target = tile.querySelector(`#player-${user.uid}`) || document.getElementById(`player-${user.uid}`);
+          if (target) {
+            try { user.videoTrack.play(target); } catch (_) { user.videoTrack.play(`player-${user.uid}`); }
+          }
         }
       }
 
       if (mediaType === 'audio') {
-        console.log(`Subscribing to audio of user ${user.uid}`);
-        user.audioTrack.play();
-        
-        if (state.remoteUsers[user.uid]) {
-          state.remoteUsers[user.uid].audioTrack = user.audioTrack;
-        }
+        try { user.audioTrack.play(); } catch (_) {}
+        if (state.remoteUsers[user.uid]) state.remoteUsers[user.uid].audioTrack = user.audioTrack;
       }
     }
 
