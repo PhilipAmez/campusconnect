@@ -235,22 +235,37 @@ async function canAccess(feature, opts) {
     // everyone counting as a publisher.
     let studentTracksReady = false;
 
-    async function ensureCanPublish() {
+    async function ensureCanPublish(need) {
       if (state.isHost) return true; // host is already the "host" role and always has tracks
       try {
-        if (!studentTracksReady || !state.localAudioTrack || !state.localVideoTrack) {
-          updateLoadingStatus?.("Accessing camera and microphone...");
-          [state.localAudioTrack, state.localVideoTrack] = await requestMediaWithRetry(2, 500);
-          studentTracksReady = true;
+        let micErr = null, camErr = null;
+        // Create only the devices we don't already hold (the join screen may
+        // have opened one or both), so a camera is never opened twice.
+        const wantMic = need === 'mic' || (!need && !!state.isMicOn);
+        const wantCam = need === 'cam' || (!need && !!state.isCameraOn);
+        if (!state.localAudioTrack && wantMic) {
+          try { state.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack(state.selectedMicId ? { microphoneId: state.selectedMicId } : {}); }
+          catch (e) { micErr = e; }
         }
+        if (!state.localVideoTrack && wantCam) {
+          try { state.localVideoTrack = await AgoraRTC.createCameraVideoTrack(state.selectedCamId ? { cameraId: state.selectedCamId } : {}); }
+          catch (e) { camErr = e; }
+        }
+        if (need === 'mic' && !state.localAudioTrack) throw (micErr || new Error('no microphone'));
+        if (need === 'cam' && !state.localVideoTrack) throw (camErr || new Error('no camera'));
+        if (!state.localAudioTrack && !state.localVideoTrack) throw (camErr || micErr || new Error('no devices'));
+        studentTracksReady = true;
         await state.client.setClientRole("host");
-        await state.client.publish([state.localAudioTrack, state.localVideoTrack]);
-        state.localAudioTrack.setEnabled(state.isMicOn);
-        state.localVideoTrack.setEnabled(state.isCameraOn);
+        const already = state.client.localTracks || [];
+        const toPublish = [state.localAudioTrack, state.localVideoTrack].filter(t => t && !already.includes(t));
+        if (toPublish.length) await state.client.publish(toPublish);
+        if (state.localAudioTrack) await state.localAudioTrack.setEnabled(!!state.isMicOn);
+        if (state.localVideoTrack) await state.localVideoTrack.setEnabled(!!state.isCameraOn);
         return true;
       } catch (err) {
         console.error("Failed to promote to publisher role:", err);
-        showNotification("Could not access camera/microphone. Please check permissions.", "error");
+        const what = need === 'mic' ? 'microphone' : need === 'cam' ? 'camera' : 'camera/microphone';
+        showNotification(`Could not access your ${what}. Check your browser's permission for this site.`, "error");
         return false;
       }
     }
@@ -333,8 +348,10 @@ async function canAccess(feature, opts) {
     }
 
     function updateParticipantCount() {
-      const count = state.attendance.length + 1;
-      document.getElementById('participant-count').textContent = count;
+      const r = state._rs;
+      const count = (r && r.live && r.map.size) ? r.map.size : state.attendance.length + 1;
+      const el = document.getElementById('participant-count');
+      if (el) el.textContent = count;
     }
 
     function takeAttendance() {
@@ -671,7 +688,7 @@ async function canAccess(feature, opts) {
           // first try to unmute — promote to Agora's "host" role and
           // create tracks lazily right here.
           if (turningOn && !state.isHost) {
-            const ok = await ensureCanPublish();
+            const ok = await ensureCanPublish('mic');
             if (!ok) { btn.classList.toggle('active'); return; }
           }
 
@@ -733,7 +750,7 @@ async function canAccess(feature, opts) {
           }
 
           if (camTurningOn && !state.isHost) {
-            const ok = await ensureCanPublish();
+            const ok = await ensureCanPublish('cam');
             if (!ok) { btn.classList.toggle('active'); return; }
           }
 
@@ -1027,8 +1044,66 @@ async function canAccess(feature, opts) {
         b.classList.toggle('on', on);
         b.setAttribute('aria-pressed', String(on));
       });
+      const go = document.getElementById('share-go');
+      if (go) go.textContent = mode === 'file' ? 'Choose video file' : 'Start sharing';
+      document.querySelectorAll('#screen-share-modal [data-tip]').forEach(t => { t.style.display = (t.dataset.tip === (mode === 'file' ? 'file' : 'screen')) ? '' : 'none'; });
     }
     window.setShareMode = setShareMode;
+
+    // ---- Share a video file from this computer -------------------------
+    // Windows apps such as Movies & TV often are not in the browser's
+    // window list, and a single window can come out black. Playing the file
+    // inside the page and sending that stream always works, with its sound.
+    function pickLocalVideoFile() {
+      return new Promise((resolve) => {
+        const inp = document.createElement('input');
+        inp.type = 'file';
+        inp.accept = 'video/*,.mkv,.mp4,.mov,.webm,.m4v,.avi';
+        inp.style.display = 'none';
+        document.body.appendChild(inp);
+        let done = false;
+        const finish = (f) => { if (done) return; done = true; inp.remove(); resolve(f || null); };
+        inp.addEventListener('change', () => finish(inp.files && inp.files[0]));
+        inp.addEventListener('cancel', () => finish(null));
+        inp.click(); // runs inside the tap on "Choose video file"
+      });
+    }
+    async function buildFileShareTracks() {
+      const file = await pickLocalVideoFile();
+      if (!file) return null;
+      const url = URL.createObjectURL(file);
+      const v = document.createElement('video');
+      v.className = 'fs-player';
+      v.src = url; v.controls = true; v.playsInline = true; v.setAttribute('playsinline', '');
+      document.body.appendChild(v);
+      const cleanup = () => { try { v.pause(); } catch (_) {} v.remove(); URL.revokeObjectURL(url); state.shareVideoEl = null; };
+      try {
+        await new Promise((res, rej) => {
+          v.addEventListener('loadedmetadata', res, { once: true });
+          v.addEventListener('error', () => rej(new Error('UNSUPPORTED_VIDEO')), { once: true });
+        });
+        await v.play();
+        const stream = v.captureStream ? v.captureStream() : (v.mozCaptureStream ? v.mozCaptureStream() : null);
+        if (!stream) throw new Error('CAPTURE_UNSUPPORTED');
+        await new Promise(r => setTimeout(r, 250));
+        const vt = stream.getVideoTracks()[0];
+        const at = stream.getAudioTracks()[0];
+        if (!vt) throw new Error('NO_VIDEO_TRACK');
+        const videoTrack = AgoraRTC.createCustomVideoTrack({ mediaStreamTrack: vt, optimizationMode: 'motion', encoderConfig: '720p_2' });
+        const audioTrack = at ? AgoraRTC.createCustomAudioTrack({ mediaStreamTrack: at }) : null;
+        state.shareVideoEl = v;
+        v.addEventListener('ended', () => { showNotification('The video finished', 'info'); stopScreenSharing(); }, { once: true });
+        state.shareVideoCleanup = cleanup;
+        return [videoTrack, audioTrack];
+      } catch (e) {
+        cleanup();
+        const msg = e && e.message === 'UNSUPPORTED_VIDEO'
+          ? "This browser can't play that file. Try an MP4 (H.264) or WebM, or use Chrome or Edge."
+          : "Couldn't share that video. Use Chrome or Edge on a computer, or share Entire Screen instead.";
+        showNotification(msg, 'end');
+        return null;
+      }
+    }
 
     async function startScreenSharing() {
       screenShareModal.style.display = 'none';
@@ -1039,7 +1114,11 @@ async function canAccess(feature, opts) {
         // per second, which makes a playing video look frozen. "motion"
         // keeps the frame rate up. "auto" also captures the shared tab's
         // sound when the person ticks "Also share tab audio".
-        const wantMotion = (state.shareMode || 'motion') === 'motion';
+        const wantMotion = (state.shareMode || 'motion') !== 'detail';
+        if (state.shareMode === 'file') {
+          screenTrack = await buildFileShareTracks();
+          if (!screenTrack) return;
+        } else {
         try {
           screenTrack = await AgoraRTC.createScreenVideoTrack({
             encoderConfig: wantMotion ? "720p_2" : "1080p_1",
@@ -1054,6 +1133,7 @@ async function canAccess(feature, opts) {
           } else {
             throw screenError;
           }
+        }
         }
 
         state.localScreenAudioTrack = null;
@@ -1108,7 +1188,7 @@ async function canAccess(feature, opts) {
         }
         
         showNotification('Screen sharing started', 'share');
-        if ((state.shareMode || 'motion') === 'motion' && !state.localScreenAudioTrack) {
+        if (state.shareMode === 'motion' && !state.localScreenAudioTrack) {
           setTimeout(() => showNotification('Sharing without sound. To include it, share Entire Screen or a Chrome Tab and tick the audio box.', 'info'), 1200);
         }
       } catch (error) {
@@ -1128,6 +1208,7 @@ async function canAccess(feature, opts) {
     async function stopScreenSharing() {
       if (!state.isScreenSharing) return;
 
+      if (state.shareVideoCleanup) { try { state.shareVideoCleanup(); } catch (_) {} state.shareVideoCleanup = null; }
       try {
         if (state.localScreenTrack) {
           state.localScreenTrack.stop();
@@ -2071,7 +2152,7 @@ async function canAccess(feature, opts) {
       
       state.allMuted = true;
       state.mediaControlLocked = true;
-      state.hardMuteLock = true;
+      state.hardMuteLock = true; rosterTrack();
       
       // Update UI
       document.getElementById('mute-all-btn').style.display = 'none';
@@ -2119,7 +2200,7 @@ async function canAccess(feature, opts) {
       
       state.allMuted = false;
       state.mediaControlLocked = false;
-      state.hardMuteLock = false;
+      state.hardMuteLock = false; rosterTrack();
       
       // Update UI
       document.getElementById('mute-all-btn').style.display = 'flex';
@@ -2152,7 +2233,7 @@ async function canAccess(feature, opts) {
       
       state.allCamerasDisabled = true;
       state.cameraControlLocked = true;
-      state.hardCameraLock = true;
+      state.hardCameraLock = true; rosterTrack();
       
       // Update UI
       document.getElementById('disable-cameras-btn').style.display = 'none';
@@ -2200,7 +2281,7 @@ async function canAccess(feature, opts) {
       
       state.allCamerasDisabled = false;
       state.cameraControlLocked = false;
-      state.hardCameraLock = false;
+      state.hardCameraLock = false; rosterTrack();
       
       // Update UI
       document.getElementById('disable-cameras-btn').style.display = 'flex';
@@ -2870,9 +2951,7 @@ async function canAccess(feature, opts) {
         ok = await initAgora(gid, state.currentUser.id, state.currentUser.name, { silent: true });
         if (ok) {
           // A student who was speaking before the drop goes back on stage.
-          if (!state.isHost && (state.isMicOn || state.isCameraOn) && state.localAudioTrack && state.localVideoTrack) {
-            await ensureCanPublish();
-          }
+          rosterTrack();
           setConnUI('ok');
           showNotification('Back in the class', 'check');
           setTimeout(pruneStaleTiles, 4000);
@@ -3197,17 +3276,31 @@ async function canAccess(feature, opts) {
         // role, the moment they actually try to unmute — see toggleMic /
         // toggleCam via ensureCanPublish() below.
         if (!state.isHost) {
-          state.isMicOn = false;
-          state.isCameraOn = false;
           state.forceListenOnly = false;
+          // The join screen (or the state before a network drop) says what
+          // this student had on. Publish exactly that; with nothing chosen
+          // they join as a pure viewer, which is the cheap path.
+          const wantsMedia = !!(state.isMicOn || state.isCameraOn);
+          const locked = {
+            mic: !!(state.mediaControlLocked || state.hardMuteLock),
+            cam: !!(state.cameraControlLocked || state.hardCameraLock)
+          };
+          if (locked.mic) state.isMicOn = false;
+          if (locked.cam) state.isCameraOn = false;
+          if ((state.isMicOn || state.isCameraOn) && wantsMedia) {
+            const ok = await ensureCanPublish();
+            if (!ok) { state.isMicOn = false; state.isCameraOn = false; }
+          } else {
+            state.isMicOn = false; state.isCameraOn = false;
+          }
         } else {
           // Host always has tracks and publishes immediately.
           try {
-            if (state.localAudioTrack && state.localVideoTrack) {
-              // Rejoin after a drop: keep the devices the host already has
-              // open, and keep their mic/camera on or off exactly as it was.
-              state.localAudioTrack.setEnabled(!!state.isMicOn);
-              state.localVideoTrack.setEnabled(!!state.isCameraOn);
+            if (state.localAudioTrack || state.localVideoTrack) {
+              // Devices already open (chosen on the join screen, or kept across
+              // a network drop): keep them, with mic/camera on or off as chosen.
+              if (state.localAudioTrack) await state.localAudioTrack.setEnabled(!!state.isMicOn);
+              if (state.localVideoTrack) await state.localVideoTrack.setEnabled(!!state.isCameraOn);
             } else {
               updateLoadingStatus("Accessing camera and microphone...");
               [state.localAudioTrack, state.localVideoTrack] = await requestMediaWithRetry(2, 500);
@@ -3216,7 +3309,7 @@ async function canAccess(feature, opts) {
               state.isMicOn = true;
               state.isCameraOn = true;
             }
-            await state.client.publish([state.localAudioTrack, state.localVideoTrack]);
+            await state.client.publish([state.localAudioTrack, state.localVideoTrack].filter(Boolean));
           } catch (permError) {
             if (permError.name === 'NotAllowedError') {
               showNotification("Microphone/Camera access denied. Please check browser settings.", "end");
@@ -3496,6 +3589,117 @@ async function canAccess(feature, opts) {
       return div;
     }
 
+    // ============= LIVE ROSTER =============
+    // Agora only tells us about people who PUBLISH, and a student who joins
+    // with camera and mic off is a pure viewer, so nobody built a card for
+    // them. A presence channel is the class register: everyone who is in the
+    // class announces themselves, and everyone draws one card per person.
+    // It also carries the lecturer's mic/camera lock, so a student arriving
+    // after the lock was set still sees it.
+    const ROSTER_TILE_CAP = 60; // keep phones smooth in very large classes; speakers always get a card
+    function RS() {
+      return state._rs || (state._rs = { map: new Map(), ch: null, gid: null, live: false, wantTrack: false, subscribed: false, hostMeta: null });
+    }
+    function rosterSelfMeta() {
+      const u = state.currentUser || {};
+      return {
+        name: u.name || 'Student',
+        photo: u.photo || null,
+        role: state.isHost ? 'host' : 'student',
+        micLocked: !!(state.mediaControlLocked || state.hardMuteLock),
+        camLocked: !!(state.cameraControlLocked || state.hardCameraLock),
+        at: Date.now()
+      };
+    }
+    function startRoster(gid, user, track) {
+      const r = RS();
+      if (track) r.wantTrack = true;
+      if (!r.ch) {
+        r.gid = gid;
+        r.ch = supabase.channel(`roster_${gid}`, { config: { presence: { key: user.id } } });
+        r.ch.on('presence', { event: 'sync' }, onRosterSync);
+        r.ch.subscribe((status) => {
+          if (status === 'SUBSCRIBED') { r.subscribed = true; rosterTrack(); }
+        });
+      } else if (track) {
+        rosterTrack();
+      }
+    }
+    // Resolves after the first look at the register (or a short timeout), so
+    // the join screen knows about a lock before it opens any device.
+    function rosterReady(ms) {
+      const r = RS();
+      if (r.synced) return Promise.resolve();
+      return new Promise((res) => { (r.waiters = r.waiters || []).push(res); setTimeout(res, ms); });
+    }
+    function rosterTrack() {
+      const r = RS();
+      if (!r.ch || !r.subscribed || !r.wantTrack) return;
+      try { r.ch.track(rosterSelfMeta()); } catch (_) {}
+    }
+    function onRosterSync() {
+      const r = RS();
+      let st = {};
+      try { st = r.ch.presenceState(); } catch (_) {}
+      const map = new Map();
+      let hostMeta = null;
+      Object.keys(st).forEach((id) => {
+        const arr = st[id] || [];
+        const m = arr[arr.length - 1] || {};
+        map.set(String(id), m);
+        if (m.role === 'host' && (!hostMeta || String(id) === String(state.hostId))) hostMeta = m;
+      });
+      r.map = map;
+      r.hostMeta = hostMeta;
+      r.synced = true;
+      if (r.waiters && r.waiters.length) r.waiters.splice(0).forEach(f => f());
+      applyHostLocksFromRoster();
+      if (typeof refreshPreJoin === 'function') refreshPreJoin();
+      if (r.live) { syncRosterTiles(); updateParticipantCount(); }
+    }
+    function applyHostLocksFromRoster() {
+      const r = RS();
+      if (state.isHost || !r.hostMeta) return;
+      const m = !!r.hostMeta.micLocked, c = !!r.hostMeta.camLocked;
+      state.mediaControlLocked = m; state.hardMuteLock = m;
+      state.cameraControlLocked = c; state.hardCameraLock = c;
+      if (r.live) {
+        document.querySelector('[data-action="mic"]')?.classList.toggle('media-locked', m);
+        document.querySelector('[data-action="cam"]')?.classList.toggle('media-locked', c);
+      }
+    }
+    function syncRosterTiles() {
+      const r = RS();
+      const me = String(state.currentUser?.id);
+      const container = document.getElementById('video-container');
+      if (!container) return;
+      let count = container.querySelectorAll(':scope > .video-tile').length;
+      r.map.forEach((m, id) => {
+        if (id === me || m.role === 'host' || id === String(state.hostId)) return;
+        cancelTileRemoval(id);
+        if (document.getElementById(`tile-${id}`)) return;
+        if (count >= ROSTER_TILE_CAP) return;
+        const known = state.students.find(s => String(s.id) === id);
+        const name = m.name || known?.name || 'Student';
+        const tile = createVideoTile(id, name, false, m.photo || known?.photo || null);
+        if (tile) { container.appendChild(tile); count++; updateAttendance({ id, name }); }
+      });
+      dedupeTiles();
+      // Cards of people who left the class (and aren't publishing) go after a short grace.
+      container.querySelectorAll(':scope > .video-tile[id^="tile-"]').forEach((el) => {
+        const id = el.id.slice(5);
+        if (id === me || id === String(state.hostId)) return;
+        if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+        if (r.map.has(id)) return;
+        if ((state.client?.remoteUsers || []).some(u => String(u.uid) === id)) return;
+        if (state.leaveTimers.has(id)) return;
+        scheduleTileRemoval(id, 3000);
+      });
+      updateGridLayout();
+    }
+    window.addEventListener('online', () => setTimeout(rosterTrack, 800));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) rosterTrack(); });
+
     // ---- Tiles: exactly one per person -------------------------------
     // A person's audio and video arrive as two separate "published" events.
     // Both used to build a tile while waiting for a profile lookup, so
@@ -3505,7 +3709,7 @@ async function canAccess(feature, opts) {
     function ensureRemoteTile(user) {
       const uid = user.uid;
       const existing = document.getElementById(`tile-${uid}`);
-      if (existing) return Promise.resolve(existing);
+      if (existing) { state.remoteUsers[uid] = user; return Promise.resolve(existing); }
       if (state.tileLocks.has(uid)) return state.tileLocks.get(uid);
 
       const p = (async () => {
@@ -3589,6 +3793,9 @@ async function canAccess(feature, opts) {
       cancelTileRemoval(uid);
       const t = setTimeout(() => {
         state.leaveTimers.delete(uid);
+        // Still in the class (e.g. stopped publishing and went back to being
+        // a viewer): the roster says so, keep their card.
+        if (RS().map.has(String(uid))) return;
         // They may have come back through a different path; trust the SDK.
         const stillHere = state.client && (state.client.remoteUsers || []).some(u => u.uid === uid && (u.hasVideo || u.hasAudio));
         if (stillHere) return;
@@ -4439,76 +4646,190 @@ async function canAccess(feature, opts) {
       document.getElementById('error-modal').style.display = 'flex';
     }
 
-    // ============= DEVICE SETTINGS =============
-    async function openDeviceSettingsModal(gid, user) {
+    // ============= JOIN SCREEN (camera / mic choice) =============
+    // Everybody picks camera and mic before entering. If the lecturer has
+    // locked them, that row shows as locked and the person still joins.
+    function pjState() { return state._pj || (state._pj = { cam: false, mic: false, busy: false, camErr: '', micErr: '' }); }
+    function pjLocks() {
+      return {
+        cam: !state.isHost && !!(state.cameraControlLocked || state.hardCameraLock),
+        mic: !state.isHost && !!(state.mediaControlLocked || state.hardMuteLock)
+      };
+    }
+    function pjExplain(e, kind) {
+      const code = e && (e.code || e.name || '');
+      if (/PERMISSION_DENIED|NotAllowed/i.test(code)) return 'Blocked. Allow access in your browser to use it.';
+      if (/NOT_READABLE|NotReadable/i.test(code)) return 'In use by another app.';
+      return kind === 'cam' ? 'No camera found.' : 'No microphone found.';
+    }
+    function refreshPreJoin() {
       const modal = document.getElementById('device-settings-modal');
-      const loadingOverlay = document.getElementById('loading-overlay');
-      
-      loadingOverlay.classList.add('hidden');
-      modal.style.display = 'flex';
-      
+      const pj = state._pj;
+      if (!modal || !pj || modal.style.display === 'none') return;
+      const lock = pjLocks();
+      [['cam', 'Camera'], ['mic', 'Microphone']].forEach(([k, label]) => {
+        const btn = document.getElementById('pj-' + k);
+        const sub = document.getElementById('pj-' + k + '-sub');
+        if (!btn || !sub) return;
+        const on = !!pj[k] && !lock[k];
+        btn.setAttribute('aria-checked', on ? 'true' : 'false');
+        btn.classList.toggle('on', on);
+        btn.disabled = lock[k] || pj.busy;
+        const icon = btn.closest('.pj-row')?.querySelector('.pj-ico i');
+        if (icon) icon.className = 'fas ' + (k === 'cam' ? (on ? 'fa-video' : 'fa-video-slash') : (on ? 'fa-microphone' : 'fa-microphone-slash'));
+        btn.closest('.pj-row')?.classList.toggle('locked', lock[k]);
+        sub.textContent = lock[k] ? 'Locked by your lecturer for this class. You can still join.'
+          : pj[k + 'Err'] ? pj[k + 'Err'] : on ? 'On' : 'Off';
+      });
+      const off = document.getElementById('pj-off');
+      const showVideo = pj.cam && !lock.cam && !!state.localVideoTrack;
+      if (off) off.style.display = showVideo ? 'none' : 'flex';
+      const offText = document.getElementById('pj-off-text');
+      if (offText) offText.textContent = lock.cam ? 'Camera locked by your lecturer' : 'Camera is off';
+    }
+    async function pjAcquire(kind) {
+      const pj = pjState();
+      pj.busy = true; refreshPreJoin();
       try {
-        // TRUE 10,000 USER LOCKDOWN: Only create preview for host or promoted speakers
-        if (state.isHost || state.promotedSpeakers.has(user.id)) {
-          if (!state.localAudioTrack || !state.localVideoTrack) {
-             [state.localAudioTrack, state.localVideoTrack] = await requestMediaWithRetry(2, 500);
-             
-             // Set initial state based on role
-             if (!state.isHost) {
-               state.localAudioTrack.setEnabled(false);
-               state.localVideoTrack.setEnabled(false);
-               state.isMicOn = false;
-               state.isCameraOn = false;
-             } else {
-               state.localAudioTrack.setEnabled(true);
-               state.localVideoTrack.setEnabled(true);
-               state.isMicOn = true;
-               state.isCameraOn = true;
-             }
-          }
-          
-          state.localVideoTrack.play('local-preview');
+        if (kind === 'cam' && !state.localVideoTrack) {
+          state.localVideoTrack = await AgoraRTC.createCameraVideoTrack(state.selectedCamId ? { cameraId: state.selectedCamId } : {});
         }
-        
+        if (kind === 'mic' && !state.localAudioTrack) {
+          state.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack(state.selectedMicId ? { microphoneId: state.selectedMicId } : {});
+        }
+        pj[kind + 'Err'] = '';
+        await pjFillDevices();
+        return true;
+      } catch (e) {
+        pj[kind + 'Err'] = pjExplain(e, kind);
+        return false;
+      } finally {
+        pj.busy = false;
+      }
+    }
+    async function pjToggle(kind) {
+      const pj = pjState();
+      if (pj.busy || pjLocks()[kind]) return;
+      const track = kind === 'cam' ? state.localVideoTrack : state.localAudioTrack;
+      if (pj[kind]) {
+        pj[kind] = false;
+        try { if (track) await track.setEnabled(false); } catch (_) {}
+      } else {
+        const ok = await pjAcquire(kind);
+        pj[kind] = ok;
+        const t = kind === 'cam' ? state.localVideoTrack : state.localAudioTrack;
+        if (ok && t) {
+          try { await t.setEnabled(true); } catch (_) {}
+          if (kind === 'cam') { try { t.play('local-preview'); } catch (_) {} }
+        }
+      }
+      refreshPreJoin();
+    }
+    async function pjFillDevices() {
+      try {
         const devices = await AgoraRTC.getDevices();
         const cams = devices.filter(d => d.kind === 'videoinput');
         const mics = devices.filter(d => d.kind === 'audioinput');
-        
         const camSelect = document.getElementById('camera-select');
         const micSelect = document.getElementById('mic-select');
-        
-        camSelect.innerHTML = cams.map(d => `<option value="${d.deviceId}">${d.label || 'Camera ' + (cams.indexOf(d) + 1)}</option>`).join('');
-        micSelect.innerHTML = mics.map(d => `<option value="${d.deviceId}">${d.label || 'Microphone ' + (mics.indexOf(d) + 1)}</option>`).join('');
-        
-        camSelect.onchange = async (e) => {
-          state.selectedCamId = e.target.value;
-          if (state.localVideoTrack) {
-            state.localVideoTrack.stop();
-            state.localVideoTrack.close();
-          }
-          state.localVideoTrack = await AgoraRTC.createCameraVideoTrack({ cameraId: state.selectedCamId });
-          state.localVideoTrack.play('local-preview');
-        };
-        
-        micSelect.onchange = async (e) => {
-          state.selectedMicId = e.target.value;
-          if (state.localAudioTrack) {
-            state.localAudioTrack.stop();
-            state.localAudioTrack.close();
-          }
-          state.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack({ microphoneId: state.selectedMicId });
-        };
-        
-        document.getElementById('join-btn').onclick = async () => {
-          modal.style.display = 'none';
-          loadingOverlay.classList.remove('hidden');
-          await initAgora(gid, user.id, getUserDisplayName(user, 'User'));
-        };
+        if (camSelect) {
+          camSelect.innerHTML = cams.map((d, i) => `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || 'Camera ' + (i + 1))}</option>`).join('');
+          const cur = state.localVideoTrack?.getMediaStreamTrack?.()?.getSettings?.().deviceId;
+          if (cur) camSelect.value = cur;
+        }
+        if (micSelect) {
+          micSelect.innerHTML = mics.map((d, i) => `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || 'Microphone ' + (i + 1))}</option>`).join('');
+          const cur = state.localAudioTrack?.getMediaStreamTrack?.()?.getSettings?.().deviceId;
+          if (cur) micSelect.value = cur;
+        }
+      } catch (_) {}
+    }
+    async function openDeviceSettingsModal(gid, user) {
+      const modal = document.getElementById('device-settings-modal');
+      const loadingOverlay = document.getElementById('loading-overlay');
+      const joinBtn = document.getElementById('join-btn');
 
-      } catch (e) {
-        console.error("Error in device settings:", e);
-        showCriticalError("Could not access camera/microphone. Please check permissions.");
+      loadingOverlay.classList.add('hidden');
+      modal.style.display = 'flex';
+
+      // Listen to the class register now: it tells us whether the lecturer
+      // has locked the mic or camera before this person joins.
+      startRoster(gid, user, false);
+
+      const pj = pjState();
+      pj.cam = true; pj.mic = !!state.isHost; pj.camErr = ''; pj.micErr = '';
+
+      const av = document.getElementById('pj-avatar');
+      if (av) {
+        av.textContent = '';
+        if (state.currentUser?.photo) {
+          const img = document.createElement('img');
+          img.src = state.currentUser.photo; img.alt = '';
+          av.appendChild(img);
+        } else {
+          av.textContent = (state.currentUser?.name || '?').trim().charAt(0).toUpperCase() || '?';
+        }
       }
+
+      document.getElementById('pj-cam').onclick = () => pjToggle('cam');
+      document.getElementById('pj-mic').onclick = () => pjToggle('mic');
+      const camSelect = document.getElementById('camera-select');
+      const micSelect = document.getElementById('mic-select');
+      camSelect.onchange = async (e) => {
+        state.selectedCamId = e.target.value;
+        if (state.localVideoTrack) { try { await state.localVideoTrack.setDevice(state.selectedCamId); } catch (_) { showNotification('Could not switch camera', 'error'); } }
+      };
+      micSelect.onchange = async (e) => {
+        state.selectedMicId = e.target.value;
+        if (state.localAudioTrack) { try { await state.localAudioTrack.setDevice(state.selectedMicId); } catch (_) { showNotification('Could not switch microphone', 'error'); } }
+      };
+
+      refreshPreJoin();
+      await rosterReady(1500);
+      // Camera starts on (students can switch it off right here); the mic is
+      // only asked for when somebody turns it on, except for the lecturer.
+      if (!pjLocks().cam) {
+        const ok = await pjAcquire('cam');
+        pj.cam = ok;
+        if (ok && state.localVideoTrack) { try { await state.localVideoTrack.setEnabled(true); state.localVideoTrack.play('local-preview'); } catch (_) {} }
+      } else {
+        pj.cam = false;
+      }
+      if (state.isHost && !pjLocks().mic) {
+        pj.mic = await pjAcquire('mic');
+        if (pj.mic && state.localAudioTrack) { try { await state.localAudioTrack.setEnabled(true); } catch (_) {} }
+      }
+      refreshPreJoin();
+
+      joinBtn.disabled = false;
+      joinBtn.onclick = async () => {
+        if (joinBtn.disabled) return;
+        joinBtn.disabled = true;
+        const lock = pjLocks();
+        const wantCam = !!(pj.cam && !lock.cam && state.localVideoTrack);
+        const wantMic = !!(pj.mic && !lock.mic && state.localAudioTrack);
+        state.isCameraOn = wantCam;
+        state.isMicOn = wantMic;
+        if (!state.isHost) {
+          // Release any device the person chose to leave off.
+          if (!wantCam && state.localVideoTrack) { try { state.localVideoTrack.stop(); state.localVideoTrack.close(); } catch (_) {} state.localVideoTrack = null; }
+          if (!wantMic && state.localAudioTrack) { try { state.localAudioTrack.stop(); state.localAudioTrack.close(); } catch (_) {} state.localAudioTrack = null; }
+        }
+        modal.style.display = 'none';
+        loadingOverlay.classList.remove('hidden');
+        const ok = await initAgora(gid, user.id, getUserDisplayName(user, 'User'));
+        joinBtn.disabled = false;
+        if (ok === false) return;
+        const r = RS();
+        r.live = true;
+        startRoster(gid, user, true);
+        rosterTrack();
+        onRosterSync();
+        if (state.isMicOn) { try { startSpeechRecognition(); } catch (_) {} }
+        if (!state.isHost && state.isMicOn && state.channel) {
+          state.channel.send({ type: 'broadcast', event: 'student-mic-change', payload: { userId: state.currentUser.id, isMicOn: true } });
+        }
+      };
     }
 
     // ============= SESSION SETUP =============

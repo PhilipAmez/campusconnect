@@ -233,6 +233,84 @@
       </div>
     </div>
   </div>
+  <style id="vc-style">
+/* In-chat voice call (Agora). Brand blue/violet, glass surfaces. */
+#vcBanner{position:fixed; z-index:1200; left:50%; top:76px; transform:translate(-50%,-16px) scale(.94); opacity:0; pointer-events:none;
+  display:flex; align-items:center; gap:12px; padding:9px 10px 9px 16px; border-radius:999px; max-width:calc(100vw - 24px);
+  font:600 13.5px/1.2 Inter,system-ui,-apple-system,sans-serif; color:#fff; white-space:nowrap;
+  background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.04)),rgba(22,22,36,.86);
+  -webkit-backdrop-filter:blur(22px) saturate(1.7); backdrop-filter:blur(22px) saturate(1.7);
+  box-shadow:0 0 0 1px rgba(255,255,255,.18) inset,0 14px 36px rgba(0,0,0,.35);
+  transition:transform .45s cubic-bezier(.34,1.56,.64,1),opacity .25s}
+#vcBanner.show{transform:translate(-50%,0) scale(1); opacity:1; pointer-events:auto}
+#vcBanner .vc-live{width:9px; height:9px; border-radius:50%; background:#00ff94; box-shadow:0 0 0 0 rgba(0,255,148,.6); animation:vc-ring 1.6s ease-out infinite; flex:none}
+#vcBanner .vc-txt{overflow:hidden; text-overflow:ellipsis}
+#vcBanner button{border:0; cursor:pointer; padding:9px 16px; border-radius:999px; font:700 13px Inter,sans-serif; color:#fff; flex:none;
+  background:linear-gradient(135deg,#4dabf7,#9775fa); box-shadow:0 1px 0 rgba(255,255,255,.45) inset,0 6px 16px rgba(124,58,237,.4); transition:transform .3s cubic-bezier(.34,1.56,.64,1)}
+#vcBanner button:active{transform:scale(.93)}
+@keyframes vc-ring{70%{box-shadow:0 0 0 9px rgba(0,255,148,0)}100%{box-shadow:0 0 0 0 rgba(0,255,148,0)}}
+
+#vcOverlay{position:fixed; inset:0; z-index:3000; display:none; align-items:center; justify-content:center; padding:16px;
+  background:radial-gradient(700px 500px at 50% -10%,rgba(124,58,237,.45),transparent 65%),rgba(8,8,16,.82);
+  -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px); font-family:Inter,system-ui,-apple-system,sans-serif; color:#fff}
+#vcOverlay.open{display:flex}
+#vcOverlay.mini{display:none}
+#vcCard{position:relative; width:min(460px,100%); height:min(680px,calc(100dvh - 32px)); display:flex; flex-direction:column; border-radius:32px; overflow:hidden;
+  background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.03)),rgba(20,20,34,.9);
+  box-shadow:0 0 0 1px rgba(255,255,255,.16) inset,0 30px 80px rgba(0,0,0,.6); animation:vc-pop .45s cubic-bezier(.34,1.56,.64,1) both}
+@keyframes vc-pop{from{opacity:0; transform:translateY(18px) scale(.95)}to{opacity:1; transform:none}}
+#vcHead{display:flex; align-items:center; gap:12px; padding:calc(env(safe-area-inset-top,0px) + 18px) 18px 8px}
+#vcHead .vc-title{flex:1; min-width:0}
+#vcHead h2{margin:0; font:700 18px/1.2 Inter,sans-serif; letter-spacing:-.02em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#vcHead .vc-sub{margin-top:3px; font:500 13px Inter,sans-serif; opacity:.7; font-variant-numeric:tabular-nums}
+.vc-round{width:40px; height:40px; flex:none; border:0; border-radius:50%; cursor:pointer; color:#fff; font-size:15px; display:grid; place-items:center;
+  background:rgba(255,255,255,.12); box-shadow:0 0 0 1px rgba(255,255,255,.2) inset; transition:transform .3s cubic-bezier(.34,1.56,.64,1),background .2s}
+.vc-round:active{transform:scale(.88)}
+#vcStatus{margin:0 18px; min-height:0; max-height:0; overflow:hidden; opacity:0; border-radius:14px; padding:0 14px; font:600 13px/1.3 Inter,sans-serif; display:flex; align-items:center; gap:8px;
+  background:rgba(255,212,59,.16); color:#ffd43b; transition:max-height .3s,opacity .25s,padding .3s,margin .3s}
+#vcStatus.show{max-height:60px; opacity:1; padding:10px 14px; margin-top:8px}
+#vcStatus.bad{background:rgba(255,59,48,.18); color:#ff6b61}
+#vcGrid{flex:1; min-height:0; overflow-y:auto; padding:14px 14px 8px; display:grid; gap:12px; align-content:center; grid-template-columns:repeat(2,minmax(0,1fr))}
+#vcGrid[data-n="1"]{grid-template-columns:1fr}
+#vcGrid[data-n="many"]{grid-template-columns:repeat(3,minmax(0,1fr)); align-content:start}
+.vc-peer{display:flex; flex-direction:column; align-items:center; gap:10px; padding:18px 8px 14px; border-radius:24px; min-width:0;
+  background:rgba(255,255,255,.06); box-shadow:0 0 0 1px rgba(255,255,255,.1) inset; transition:background .25s}
+.vc-peer.speaking{background:rgba(77,171,247,.14)}
+.vc-orb{position:relative; width:84px; height:84px; border-radius:50%; display:grid; place-items:center; font:700 28px Inter,sans-serif; color:#fff;
+  background:radial-gradient(circle at 32% 26%,rgba(255,255,255,.4),rgba(255,255,255,0) 60%),linear-gradient(135deg,#4dabf7,#9775fa); overflow:hidden;
+  box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 10px 26px rgba(0,0,0,.35); transition:box-shadow .2s,transform .25s cubic-bezier(.34,1.56,.64,1)}
+.vc-orb img{position:absolute; inset:0; width:100%; height:100%; object-fit:cover}
+.vc-peer.speaking .vc-orb{transform:scale(1.06); box-shadow:0 0 0 3px #4dabf7,0 0 0 8px rgba(77,171,247,.28),0 10px 26px rgba(0,0,0,.35)}
+#vcGrid[data-n="many"] .vc-orb{width:64px; height:64px; font-size:22px}
+.vc-mic{position:absolute; right:-2px; bottom:-2px; width:26px; height:26px; border-radius:50%; display:none; place-items:center; font-size:11px; background:#ff3b30; border:2px solid #1a1a2a}
+.vc-peer.muted .vc-mic{display:grid}
+.vc-orb-wrap{position:relative}
+.vc-name{font:600 14px/1.2 Inter,sans-serif; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.vc-name small{display:block; margin-top:3px; font:500 11.5px Inter,sans-serif; opacity:.6}
+#vcBar{display:flex; justify-content:center; align-items:center; gap:14px; padding:14px 18px calc(env(safe-area-inset-bottom,0px) + 22px)}
+.vc-ctl{width:60px; height:60px; border:0; border-radius:50%; cursor:pointer; color:#fff; font-size:21px; display:grid; place-items:center; -webkit-tap-highlight-color:transparent;
+  background:rgba(255,255,255,.14); box-shadow:0 0 0 1px rgba(255,255,255,.24) inset,0 8px 20px rgba(0,0,0,.3); transition:transform .32s cubic-bezier(.34,1.56,.64,1),background .2s}
+.vc-ctl:active{transform:scale(.88)}
+.vc-ctl.off{background:#fff; color:#12121c}
+.vc-ctl.leave{width:72px; height:72px; background:linear-gradient(135deg,#ff5a4f,#ff3b30); box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 10px 26px rgba(255,59,48,.45); font-size:24px}
+.vc-ctl:focus-visible,.vc-round:focus-visible,#vcBanner button:focus-visible{outline:2px solid #fff; outline-offset:3px}
+.vc-ctl[disabled]{opacity:.45; pointer-events:none}
+#vcMini{position:fixed; z-index:3001; left:50%; top:calc(env(safe-area-inset-top,0px) + 10px); transform:translate(-50%,-80px); display:flex; align-items:center; gap:10px; padding:7px 8px 7px 14px; border-radius:999px;
+  font:600 13.5px Inter,sans-serif; color:#fff; background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.04)),rgba(22,22,36,.92);
+  -webkit-backdrop-filter:blur(22px) saturate(1.7); backdrop-filter:blur(22px) saturate(1.7); box-shadow:0 0 0 1px rgba(255,255,255,.2) inset,0 14px 36px rgba(0,0,0,.4);
+  transition:transform .45s cubic-bezier(.34,1.56,.64,1); max-width:calc(100vw - 20px)}
+#vcMini.show{transform:translate(-50%,0)}
+#vcMini .vc-dot{width:9px; height:9px; border-radius:50%; background:#00ff94; animation:vc-ring 1.6s ease-out infinite; flex:none}
+#vcMini .vc-time{font-variant-numeric:tabular-nums; opacity:.85}
+#vcMini button{width:36px; height:36px; border:0; border-radius:50%; cursor:pointer; color:#fff; font-size:14px; background:rgba(255,255,255,.14)}
+#vcMini button.leave{background:#ff3b30}
+#vcMini button.off{background:#fff; color:#12121c}
+#vcSound{position:absolute; left:50%; bottom:130px; transform:translateX(-50%); display:none; padding:11px 18px; border:0; border-radius:999px; cursor:pointer; font:700 13px Inter,sans-serif; color:#fff; background:linear-gradient(135deg,#4dabf7,#9775fa); box-shadow:0 10px 26px rgba(124,58,237,.5)}
+#vcSound.show{display:block}
+@media (max-width:520px){ #vcOverlay{padding:0} #vcCard{width:100%; height:100dvh; border-radius:0} #vcBanner{top:68px}}
+@media (max-height:560px){ .vc-orb{width:60px; height:60px; font-size:20px} .vc-ctl{width:50px; height:50px} .vc-ctl.leave{width:58px; height:58px} #vcBar{padding-bottom:12px} }
+@media (prefers-reduced-motion:reduce){ #vcCard,#vcBanner,#vcMini,.vc-orb{animation:none!important; transition:none!important} }
+  </style>
   <script type="module">
     import { supabase } from './js/supabaseClient.js';
     import { mountAnnouncementBanner } from './js/announcement-banner.js';
@@ -3050,7 +3128,7 @@
       });
       
       elements.voiceCallButton.addEventListener('click', () => {
-        showSuccess('Starting voice call...');
+        window.__openVoiceCall && window.__openVoiceCall();
       });
       
       elements.videoCallButton.addEventListener('click', () => {
@@ -4519,6 +4597,309 @@
       elements.lightboxContent.innerHTML = '';
     }
     
+    // ======================= IN-CHAT VOICE CALL (Agora) =======================
+    // Voice only. The video button is untouched and still opens the live class.
+    // Channel: `call-<groupId>` (the token function accepts that and checks
+    // that the caller belongs to the group). Everyone in the group sees a
+    // "call in progress" banner through realtime presence.
+    const VC_APP_ID = '6f87382c37b444d2806c74bb889a598f';
+    const VC_MAX = 12;
+    const VC = {
+      client: null, mic: null, joined: false, joining: false, intentional: false,
+      muted: false, deaf: false, startedAt: 0, timer: null, peers: new Map(), locks: new Map(),
+      leaveTimers: new Map(), attempts: 0, rejoinTimer: null, rejoining: false,
+      presence: null, others: [], profiles: new Map(), me: { name: 'You', photo: null }, sdk: null
+    };
+    const vcEl = (id) => document.getElementById(id);
+    const vcClean = (s) => String(s == null ? '' : s);
+
+    function vcInjectUI() {
+      if (vcEl('vcOverlay')) return;
+      const wrap = document.createElement('div');
+      wrap.innerHTML = `
+        <div id="vcBanner" role="status" aria-live="polite"><span class="vc-live"></span><span class="vc-txt"></span><button type="button" id="vcBannerJoin">Join</button></div>
+        <div id="vcMini" aria-label="Call in progress"><span class="vc-dot"></span><span class="vc-time" id="vcMiniTime">00:00</span>
+          <button type="button" id="vcMiniMute" aria-label="Mute"><i class="fas fa-microphone"></i></button>
+          <button type="button" id="vcMiniOpen" aria-label="Open call"><i class="fas fa-expand"></i></button>
+          <button type="button" id="vcMiniLeave" class="leave" aria-label="Leave call"><i class="fas fa-phone-slash"></i></button></div>
+        <div id="vcOverlay" role="dialog" aria-modal="true" aria-label="Voice call">
+          <div id="vcCard">
+            <div id="vcHead">
+              <button type="button" class="vc-round" id="vcMin" aria-label="Minimise call"><i class="fas fa-chevron-down"></i></button>
+              <div class="vc-title"><h2 id="vcTitle">Voice call</h2><div class="vc-sub" id="vcSub">Connecting\u2026</div></div>
+            </div>
+            <div id="vcStatus" role="status"></div>
+            <div id="vcGrid" data-n="1"></div>
+            <button type="button" id="vcSound">Tap to turn on sound</button>
+            <div id="vcBar">
+              <button type="button" class="vc-ctl" id="vcMute" aria-label="Mute microphone"><i class="fas fa-microphone"></i></button>
+              <button type="button" class="vc-ctl leave" id="vcLeave" aria-label="Leave call"><i class="fas fa-phone-slash"></i></button>
+              <button type="button" class="vc-ctl" id="vcSpeaker" aria-label="Turn sound off"><i class="fas fa-volume-high"></i></button>
+            </div>
+          </div>
+        </div>`;
+      while (wrap.firstChild) document.body.appendChild(wrap.firstChild);
+      vcEl('vcMin').onclick = vcMinimise;
+      vcEl('vcMiniOpen').onclick = vcExpand;
+      vcEl('vcMute').onclick = vcToggleMute;
+      vcEl('vcMiniMute').onclick = vcToggleMute;
+      vcEl('vcSpeaker').onclick = vcToggleSpeaker;
+      vcEl('vcLeave').onclick = () => vcLeave();
+      vcEl('vcMiniLeave').onclick = () => vcLeave();
+      vcEl('vcBannerJoin').onclick = () => vcStart();
+      vcEl('vcSound').onclick = () => { vcResumeAudio(); vcEl('vcSound').classList.remove('show'); };
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && vcEl('vcOverlay').classList.contains('open')) vcMinimise(); });
+    }
+
+    function vcLoadSdk() {
+      if (window.AgoraRTC) return Promise.resolve(window.AgoraRTC);
+      if (VC.sdk) return VC.sdk;
+      VC.sdk = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'https://download.agora.io/sdk/release/AgoraRTC_N-4.18.2.js';
+        s.onload = () => window.AgoraRTC ? resolve(window.AgoraRTC) : reject(new Error('Calling is unavailable'));
+        s.onerror = () => { VC.sdk = null; reject(new Error('Could not load the calling service. Check your connection.')); };
+        document.head.appendChild(s);
+      });
+      return VC.sdk;
+    }
+
+    async function vcProfile(uid) {
+      if (VC.profiles.has(uid)) return VC.profiles.get(uid);
+      let p = { name: 'Member', photo: null };
+      try {
+        const { data } = await supabase.from('profiles').select('full_name, username, profile_photo').eq('id', uid).maybeSingle();
+        if (data) p = { name: data.full_name || data.username || 'Member', photo: data.profile_photo || null };
+      } catch (_) {}
+      VC.profiles.set(uid, p);
+      return p;
+    }
+
+    async function vcToken() {
+      const { data, error } = await supabase.functions.invoke('generate-agora-token', { body: { channelName: `call-${gid}`, uid: user.id } });
+      if (error || !data?.token) throw new Error(error?.message || data?.error || 'Could not authorise the call');
+      return data.token;
+    }
+
+    // ---- UI helpers
+    function vcStatus(msg, bad) {
+      const el = vcEl('vcStatus'); if (!el) return;
+      if (!msg) { el.classList.remove('show', 'bad'); return; }
+      el.textContent = msg; el.classList.add('show'); el.classList.toggle('bad', !!bad);
+    }
+    function vcFmt(ms) { const s = Math.max(0, Math.floor(ms / 1000)); const m = Math.floor(s / 60); return String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }
+    function vcTick() {
+      const t = vcFmt(Date.now() - VC.startedAt);
+      vcEl('vcSub').textContent = `${VC.peers.size} in call \u00b7 ${t}`;
+      vcEl('vcMiniTime').textContent = t;
+    }
+    function vcInitial(name) { return (vcClean(name).trim()[0] || '?').toUpperCase(); }
+    function vcRenderGrid() {
+      const g = vcEl('vcGrid'); if (!g) return;
+      const n = VC.peers.size; g.dataset.n = n <= 1 ? '1' : n > 6 ? 'many' : String(n);
+      VC.peers.forEach((p) => { if (p.el.parentNode !== g) g.appendChild(p.el); });
+      [...g.children].forEach((c) => { if (!VC.peers.has(c.dataset.uid)) c.remove(); });
+    }
+    function vcMakePeer(uid, prof, isMe) {
+      const el = document.createElement('div');
+      el.className = 'vc-peer'; el.dataset.uid = uid;
+      el.innerHTML = '<div class="vc-orb-wrap"><div class="vc-orb"></div><span class="vc-mic"><i class="fas fa-microphone-slash"></i></span></div><div class="vc-name"><span></span><small></small></div>';
+      const orb = el.querySelector('.vc-orb');
+      if (prof.photo) { const img = document.createElement('img'); img.alt = ''; img.referrerPolicy = 'no-referrer'; img.src = prof.photo; img.onerror = () => img.remove(); orb.appendChild(img); }
+      orb.insertBefore(document.createTextNode(vcInitial(prof.name)), orb.firstChild);
+      el.querySelector('.vc-name span').textContent = isMe ? `${prof.name} (You)` : prof.name;
+      return { el, uid, muted: false };
+    }
+    function vcSetMuted(uid, muted) { const p = VC.peers.get(uid); if (!p) return; p.muted = muted; p.el.classList.toggle('muted', muted); }
+
+    // exactly one tile per person, even when events arrive together
+    function vcEnsurePeer(uid) {
+      uid = String(uid);
+      cancelLeave(uid);
+      if (VC.peers.has(uid)) return Promise.resolve(VC.peers.get(uid));
+      if (VC.locks.has(uid)) return VC.locks.get(uid);
+      const pr = (async () => {
+        const prof = await vcProfile(uid);
+        if (VC.peers.has(uid)) return VC.peers.get(uid);
+        const peer = vcMakePeer(uid, prof, false);
+        VC.peers.set(uid, peer); vcRenderGrid(); vcTick();
+        return peer;
+      })().finally(() => VC.locks.delete(uid));
+      VC.locks.set(uid, pr); return pr;
+    }
+    function cancelLeave(uid) { const t = VC.leaveTimers.get(uid); if (t) { clearTimeout(t); VC.leaveTimers.delete(uid); } }
+    function scheduleLeave(uid, delay) {
+      uid = String(uid); cancelLeave(uid);
+      VC.leaveTimers.set(uid, setTimeout(() => {
+        VC.leaveTimers.delete(uid);
+        if ((VC.client?.remoteUsers || []).some((u) => String(u.uid) === uid)) return; // came back
+        VC.peers.delete(uid); vcRenderGrid(); vcTick();
+      }, delay));
+    }
+
+    // ---- Agora wiring
+    function vcWire(client) {
+      client.on('user-joined', (u) => { cancelLeave(String(u.uid)); vcEnsurePeer(u.uid); });
+      client.on('user-published', async (u, type) => {
+        try { await client.subscribe(u, type); } catch (e) { console.warn('subscribe failed', e); return; }
+        const peer = await vcEnsurePeer(u.uid);
+        if (type === 'audio') {
+          vcSetMuted(String(u.uid), false);
+          try { u.audioTrack.setVolume(VC.deaf ? 0 : 100); u.audioTrack.play(); } catch (_) {}
+        }
+      });
+      client.on('user-unpublished', (u, type) => { if (type === 'audio') vcSetMuted(String(u.uid), true); });
+      client.on('user-left', (u, reason) => scheduleLeave(u.uid, reason === 'Quit' ? 1200 : 6000));
+      client.on('volume-indicator', (vols) => {
+        const loud = new Set(vols.filter((v) => v.level >= 6).map((v) => String(v.uid)));
+        VC.peers.forEach((p, uid) => p.el.classList.toggle('speaking', loud.has(uid) && !p.muted));
+      });
+      client.on('connection-state-change', (cur, prev) => {
+        if (VC.client !== client || VC.intentional) return;
+        if (cur === 'RECONNECTING') vcStatus('Connection lost. Reconnecting\u2026');
+        else if (cur === 'CONNECTED') { vcStatus(''); VC.attempts = 0; }
+        else if (cur === 'DISCONNECTED') vcAutoRejoin();
+      });
+      client.on('token-privilege-will-expire', async () => { try { await client.renewToken(await vcToken()); } catch (e) { console.warn('token renew failed', e); } });
+      client.on('exception', () => {});
+    }
+
+    function vcResumeAudio() { (VC.client?.remoteUsers || []).forEach((u) => { try { u.audioTrack?.play(); } catch (_) {} }); }
+
+    async function vcConnect(silent) {
+      const AgoraRTC = await vcLoadSdk();
+      try { AgoraRTC.setLogLevel(3); } catch (_) {}
+      AgoraRTC.onAutoplayFailed = () => vcEl('vcSound')?.classList.add('show');
+      if (VC.client) { const old = VC.client; VC.client = null; try { old.removeAllListeners(); } catch (_) {} try { await old.leave(); } catch (_) {} }
+      const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
+      VC.client = client; vcWire(client);
+      try { client.enableAudioVolumeIndicator(); } catch (_) {}
+      const token = await vcToken();
+      await Promise.race([
+        client.join(VC_APP_ID, `call-${gid}`, token, user.id),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('Could not reach the call server. Check your connection and try again.')), 20000))
+      ]);
+      // microphone: keep the same track across reconnects
+      if (!VC.mic) {
+        try { VC.mic = await AgoraRTC.createMicrophoneAudioTrack({ AEC: true, ANS: true, AGC: true }); }
+        catch (e) { VC.mic = null; if (!silent) vcStatus('Microphone blocked. You can listen, but others can\u2019t hear you. Allow the mic in your browser settings.', true); }
+      }
+      if (VC.mic) { await VC.mic.setEnabled(!VC.muted); await client.publish(VC.mic); }
+      (client.remoteUsers || []).forEach((u) => vcEnsurePeer(u.uid));
+    }
+
+    async function vcStart() {
+      if (VC.joined) { vcExpand(); return; }
+      if (VC.joining) return;
+      if (VC.others.length >= VC_MAX) { showError(`This call is full (${VC_MAX} people).`); return; }
+      VC.joining = true; VC.intentional = false; VC.attempts = 0; VC.muted = false; VC.deaf = false;
+      vcInjectUI(); vcUpdateBanner();
+      vcEl('vcTitle').textContent = state.groupInfo?.name || vcEl('groupTitle')?.textContent || 'Voice call';
+      vcEl('vcSub').textContent = 'Connecting\u2026'; vcStatus('');
+      vcEl('vcOverlay').classList.add('open'); vcEl('vcOverlay').classList.remove('mini'); vcEl('vcMini').classList.remove('show');
+      const me = await vcProfile(user.id); VC.me = me;
+      VC.peers.clear(); VC.peers.set(user.id, vcMakePeer(user.id, me, true)); vcRenderGrid();
+      try {
+        await vcConnect(false);
+        VC.joined = true; VC.startedAt = Date.now(); VC.timer = setInterval(vcTick, 1000); vcTick();
+        vcSyncControls();
+        try { await VC.presence?.track({ name: me.name, at: Date.now() }); } catch (_) {}
+      } catch (e) {
+        console.error('Voice call failed', e);
+        await vcTeardown();
+        showError(e.message || 'Could not start the call.');
+      } finally { VC.joining = false; }
+    }
+
+    function vcAutoRejoin() {
+      if (VC.intentional || VC.rejoining || VC.rejoinTimer || !VC.joined) return;
+      if (VC.attempts >= 6) { vcStatus('Could not reconnect. Leave and join again.', true); return; }
+      if (!navigator.onLine) { vcStatus('You\u2019re offline. We\u2019ll reconnect when you\u2019re back.', true); return; }
+      vcStatus(VC.attempts ? `Reconnecting\u2026 (attempt ${VC.attempts + 1})` : 'Reconnecting\u2026');
+      VC.rejoinTimer = setTimeout(async () => {
+        VC.rejoinTimer = null; VC.rejoining = true;
+        try { await vcConnect(true); VC.attempts = 0; vcStatus(''); setTimeout(() => {
+          const live = new Set((VC.client?.remoteUsers || []).map((u) => String(u.uid)));
+          VC.peers.forEach((_, uid) => { if (uid !== user.id && !live.has(uid)) VC.peers.delete(uid); }); vcRenderGrid(); vcTick(); }, 3500); }
+        catch (e) { VC.attempts += 1; console.warn('rejoin failed', e); }
+        finally { VC.rejoining = false; }
+        if (VC.client?.connectionState !== 'CONNECTED') vcAutoRejoin();
+      }, Math.min(800 * Math.pow(2, VC.attempts), 8000));
+    }
+    window.addEventListener('online', () => { if (VC.joined && !VC.intentional) { VC.attempts = 0; if (VC.client?.connectionState === 'DISCONNECTED') vcAutoRejoin(); else vcStatus(''); } });
+    window.addEventListener('offline', () => { if (VC.joined) vcStatus('You\u2019re offline. We\u2019ll reconnect when you\u2019re back.', true); });
+
+    function vcSyncControls() {
+      const m = vcEl('vcMute'), s = vcEl('vcSpeaker'), mm = vcEl('vcMiniMute');
+      if (!m) return;
+      const noMic = !VC.mic;
+      m.disabled = noMic; mm.disabled = noMic;
+      m.classList.toggle('off', VC.muted); mm.classList.toggle('off', VC.muted);
+      m.innerHTML = mm.innerHTML = `<i class="fas fa-microphone${VC.muted ? '-slash' : ''}"></i>`;
+      m.setAttribute('aria-label', VC.muted ? 'Unmute microphone' : 'Mute microphone');
+      s.classList.toggle('off', VC.deaf); s.innerHTML = `<i class="fas fa-volume-${VC.deaf ? 'xmark' : 'high'}"></i>`;
+      s.setAttribute('aria-label', VC.deaf ? 'Turn sound on' : 'Turn sound off');
+      vcSetMuted(user.id, VC.muted || noMic);
+    }
+    async function vcToggleMute() {
+      if (!VC.mic) return;
+      VC.muted = !VC.muted;
+      try { await VC.mic.setEnabled(!VC.muted); } catch (_) {}
+      vcSyncControls();
+    }
+    function vcToggleSpeaker() {
+      VC.deaf = !VC.deaf;
+      (VC.client?.remoteUsers || []).forEach((u) => { try { u.audioTrack?.setVolume(VC.deaf ? 0 : 100); } catch (_) {} });
+      vcSyncControls();
+    }
+    function vcMinimise() { vcEl('vcOverlay').classList.add('mini'); vcEl('vcOverlay').classList.remove('open'); vcEl('vcMini').classList.add('show'); }
+    function vcExpand() { vcEl('vcOverlay').classList.remove('mini'); vcEl('vcOverlay').classList.add('open'); vcEl('vcMini').classList.remove('show'); }
+
+    async function vcTeardown() {
+      clearInterval(VC.timer); VC.timer = null;
+      if (VC.rejoinTimer) { clearTimeout(VC.rejoinTimer); VC.rejoinTimer = null; }
+      VC.leaveTimers.forEach((t) => clearTimeout(t)); VC.leaveTimers.clear();
+      try { await VC.presence?.untrack(); } catch (_) {}
+      if (VC.mic) { try { VC.mic.stop(); VC.mic.close(); } catch (_) {} VC.mic = null; }
+      if (VC.client) { const c = VC.client; VC.client = null; try { c.removeAllListeners(); } catch (_) {} try { await c.leave(); } catch (_) {} }
+      VC.joined = false; VC.peers.clear();
+      vcEl('vcOverlay')?.classList.remove('open', 'mini'); vcEl('vcMini')?.classList.remove('show');
+      const g = vcEl('vcGrid'); if (g) g.innerHTML = '';
+      vcUpdateBanner();
+    }
+    async function vcLeave() { VC.intentional = true; await vcTeardown(); }
+    window.addEventListener('pagehide', () => { if (VC.joined) { VC.intentional = true; try { VC.client?.leave(); } catch (_) {} } });
+
+    // ---- "Call in progress" banner for everyone in the chat
+    function vcUpdateBanner() {
+      vcInjectUI();
+      const b = vcEl('vcBanner');
+      const others = VC.others;
+      if (!others.length || VC.joined || VC.joining) { b.classList.remove('show'); return; }
+      const first = others[0].name;
+      vcEl('vcBanner').querySelector('.vc-txt').textContent =
+        others.length === 1 ? `${first} is in a voice call` : `${first} and ${others.length - 1} other${others.length > 2 ? 's' : ''} are in a voice call`;
+      const head = document.querySelector('header, .chat-header, #chatHeader');
+      b.style.top = ((head ? head.getBoundingClientRect().bottom : 64) + 10) + 'px';
+      b.classList.add('show');
+    }
+    function vcWatch() {
+      try {
+        const ch = supabase.channel(`voicecall:${gid}`, { config: { presence: { key: user.id } } });
+        ch.on('presence', { event: 'sync' }, () => {
+          const st = ch.presenceState();
+          VC.others = Object.entries(st).filter(([k]) => k !== user.id).map(([k, v]) => ({ id: k, name: vcClean(v?.[0]?.name || 'Someone') }));
+          vcUpdateBanner();
+        });
+        ch.subscribe();
+        VC.presence = ch;
+      } catch (e) { console.warn('call presence unavailable', e); }
+    }
+
+    window.__openVoiceCall = () => { vcInjectUI(); vcStart(); };
+    vcWatch();
+    // =========================================================================
+
     function showError(message) {
       const toast = document.createElement('div');
       toast.textContent = message;

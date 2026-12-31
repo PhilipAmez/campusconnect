@@ -498,6 +498,67 @@ body .screen-share-content .lg-actions .lg-btn{flex:1}
 
 body:not(.is-host) #host-tools{display:none}
 
+/* ============ phone control bar: always fits, End Call always inside ============ */
+@media (max-width:768px){
+  body #control-bar{
+    left:8px!important; right:8px!important; width:auto!important; max-width:none!important;
+    transform:none!important; box-sizing:border-box!important; min-width:0;
+    padding:8px 6px!important; gap:2px!important; justify-content:space-between!important; overflow:hidden;
+  }
+  body #control-bar button.ctrl-btn{
+    flex:1 1 0!important; min-width:0!important; max-width:46px; width:auto!important; height:auto!important;
+    aspect-ratio:1/1; padding:0!important; margin:0!important;
+  }
+  body #control-bar button.ctrl-btn.end{flex:1.1 1 0!important; margin-left:2px!important; max-width:50px}
+  body #control-bar button.ctrl-btn i{font-size:clamp(13px,4.2vw,18px)}
+}
+
+/* ============ join screen ============ */
+body #device-settings-modal .pj-card{max-width:440px; width:calc(100vw - 28px); padding:22px 20px 18px; max-height:calc(100dvh - 28px); overflow:auto; box-sizing:border-box; text-align:left}
+.pj-title{margin:0 0 4px; font-size:22px; font-weight:700; letter-spacing:-.02em; color:var(--lg-text)}
+.pj-sub{margin:0 0 14px; font-size:14px; line-height:1.4; color:var(--lg-text-dim)}
+.pj-preview{position:relative; width:100%; aspect-ratio:16/10; max-height:34vh; border-radius:20px; overflow:hidden; background:#06060d; box-shadow:0 0 0 1px var(--lg-line) inset; margin-bottom:14px}
+.pj-preview #local-preview{position:absolute; inset:0}
+.pj-preview #local-preview video{object-fit:cover}
+.pj-off{position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; background:radial-gradient(120% 120% at 50% 0%,rgba(124,58,237,.35),rgba(6,6,13,.96) 70%); color:#fff; font-size:13px; z-index:2}
+.pj-avatar{width:64px; height:64px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:26px; font-weight:700; color:#fff; background:linear-gradient(135deg,#4dabf7,#9775fa); overflow:hidden; box-shadow:0 0 0 2px rgba(255,255,255,.25),0 8px 20px rgba(0,0,0,.35)}
+.pj-avatar img{width:100%; height:100%; object-fit:cover}
+.pj-rows{display:flex; flex-direction:column; gap:8px; margin-bottom:12px}
+.pj-row{display:flex; align-items:center; gap:12px; padding:10px 12px; border-radius:18px; background:var(--lg-fill); box-shadow:0 0 0 1px var(--lg-line) inset}
+.pj-ico{width:38px; height:38px; flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center; color:var(--lg-text); background:rgba(255,255,255,.1); font-size:16px}
+.pj-meta{flex:1; min-width:0; display:flex; flex-direction:column; gap:2px}
+.pj-meta b{font-size:15px; font-weight:600; color:var(--lg-text)}
+.pj-meta span{font-size:12.5px; line-height:1.3; color:var(--lg-text-dim)}
+.pj-row.locked .pj-meta span{color:var(--lg-amber)}
+body.light-mode .pj-row.locked .pj-meta span{color:#b45309}
+.pj-switch{position:relative; flex:none; width:52px; height:32px; border:0; border-radius:999px; padding:0; cursor:pointer; background:rgba(120,120,140,.45); box-shadow:0 0 0 1px rgba(255,255,255,.18) inset; transition:background .25s,transform .3s var(--lg-spring)}
+.pj-switch span{position:absolute; top:3px; left:3px; width:26px; height:26px; border-radius:50%; background:#fff; box-shadow:0 2px 6px rgba(0,0,0,.35); transition:transform .32s var(--lg-spring)}
+.pj-switch.on{background:linear-gradient(135deg,#4dabf7,#9775fa)}
+.pj-switch.on span{transform:translateX(20px)}
+.pj-switch:active{transform:scale(.94)}
+.pj-switch:disabled{opacity:.45; cursor:not-allowed}
+.pj-more{margin-bottom:14px; font-size:14px; color:var(--lg-text)}
+.pj-more summary{cursor:pointer; padding:6px 2px; color:var(--lg-text-dim); list-style:none}
+.pj-more summary::-webkit-details-marker{display:none}
+.pj-more summary::after{content:" \203A"; display:inline-block; transition:transform .2s}
+.pj-more[open] summary::after{transform:rotate(90deg)}
+.pj-more label{display:block; margin:8px 0 4px; font-size:12.5px; color:var(--lg-text-dim)}
+.pj-more select{width:100%; padding:11px 12px; border-radius:14px; background:var(--lg-fill-strong); color:var(--lg-text); border:0; outline:0; box-shadow:0 0 0 1px var(--lg-line) inset; font-size:14px}
+.pj-more select option{color:#0f172a; background:#fff}
+body #device-settings-modal .pj-join{width:100%; height:50px; border:0; border-radius:999px; font-size:16px; font-weight:700; cursor:pointer; color:#fff; background:linear-gradient(135deg,#4dabf7,#9775fa); box-shadow:0 1px 0 rgba(255,255,255,.45) inset,0 12px 26px rgba(124,58,237,.4); transition:transform .3s var(--lg-spring),opacity .2s}
+body #device-settings-modal .pj-join:active{transform:scale(.97)}
+body #device-settings-modal .pj-join:disabled{opacity:.6}
+@media (max-width:380px){ .pj-title{font-size:20px} .pj-row{padding:9px 10px} .pj-preview{aspect-ratio:16/9} }
+@media (max-height:560px){ .pj-preview{max-height:26vh} .pj-sub{display:none} }
+body.light-mode .pj-ico{background:rgba(124,58,237,.10); color:#4c1d95}
+body.light-mode .pj-avatar{box-shadow:0 0 0 2px rgba(255,255,255,.4),0 8px 20px rgba(0,0,0,.25)}
+
+/* share chooser: three options */
+.share-modes{grid-template-columns:repeat(3,1fr)!important}
+@media (max-width:420px){ .share-modes{grid-template-columns:1fr!important} .share-chip{flex-direction:row; text-align:left; gap:12px; padding:12px 14px} .share-chip small{display:block} }
+/* playing-file mini player (lecturer only) */
+.fs-player{position:fixed; left:12px; bottom:calc(env(safe-area-inset-bottom,0px) + 96px); width:min(260px,60vw); aspect-ratio:16/9; z-index:2100; border-radius:16px; background:#000; object-fit:contain; box-shadow:0 0 0 1px rgba(255,255,255,.3) inset,0 14px 36px rgba(0,0,0,.45)}
+
   </style>
   <script>
     // Fix: Define missing initializeAIKey function to prevent ReferenceError
@@ -543,33 +604,39 @@ body:not(.is-host) #host-tools{display:none}
     </div>
   </div>
 
-  <!-- Device Settings Modal -->
+  <!-- Join screen: choose camera and microphone before entering -->
   <div id="device-settings-modal" class="attendance-modal" style="z-index: 9000;">
-    <div class="attendance-content" style="max-width: 600px;">
-      <h2 style="margin: 0 0 20px; font-size: 24px; color: var(--text-color);">Setup Devices</h2>
-      
-      <div class="device-preview" style="background: #000; height: 300px; border-radius: 16px; margin-bottom: 20px; position: relative; overflow: hidden;">
-        <div id="local-preview" style="width: 100%; height: 100%;"></div>
-        <div style="position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; z-index: 10;">
-           <div style="background: rgba(0,0,0,0.5); padding: 8px 16px; border-radius: 20px; color: white; font-size: 12px;">Preview</div>
+    <div class="attendance-content pj-card" role="dialog" aria-modal="true" aria-labelledby="pj-title">
+      <h2 class="pj-title" id="pj-title">Ready to join?</h2>
+      <p class="pj-sub">Choose how you appear. You can change this any time in the class.</p>
+
+      <div class="pj-preview">
+        <div id="local-preview"></div>
+        <div class="pj-off" id="pj-off"><div class="pj-avatar" id="pj-avatar"></div><span id="pj-off-text">Camera is off</span></div>
+      </div>
+
+      <div class="pj-rows">
+        <div class="pj-row">
+          <div class="pj-ico"><i class="fas fa-video-slash"></i></div>
+          <div class="pj-meta"><b>Camera</b><span id="pj-cam-sub">Off</span></div>
+          <button type="button" id="pj-cam" class="pj-switch" role="switch" aria-checked="false" aria-label="Camera"><span></span></button>
+        </div>
+        <div class="pj-row">
+          <div class="pj-ico"><i class="fas fa-microphone-slash"></i></div>
+          <div class="pj-meta"><b>Microphone</b><span id="pj-mic-sub">Off</span></div>
+          <button type="button" id="pj-mic" class="pj-switch" role="switch" aria-checked="false" aria-label="Microphone"><span></span></button>
         </div>
       </div>
 
-      <div style="margin-bottom: 15px;">
-        <label style="display: block; margin-bottom: 8px; font-size: 14px; opacity: 0.8; color: var(--text-color);">Camera</label>
-        <select aria-label="Camera" id="camera-select" style="width: 100%; padding: 12px; border-radius: 12px; background: var(--input-bg); color: var(--text-color); border: 1px solid var(--glass-border); outline: none;">
-        </select>
-      </div>
+      <details class="pj-more">
+        <summary>Device settings</summary>
+        <label for="camera-select">Camera</label>
+        <select aria-label="Camera" id="camera-select"></select>
+        <label for="mic-select">Microphone</label>
+        <select aria-label="Microphone" id="mic-select"></select>
+      </details>
 
-      <div style="margin-bottom: 25px;">
-        <label style="display: block; margin-bottom: 8px; font-size: 14px; opacity: 0.8; color: var(--text-color);">Microphone</label>
-        <select aria-label="Microphone" id="mic-select" style="width: 100%; padding: 12px; border-radius: 12px; background: var(--input-bg); color: var(--text-color); border: 1px solid var(--glass-border); outline: none;">
-        </select>
-      </div>
-
-      <button id="join-btn" class="lg-btn lg-btn-primary" style="width: 100%; min-height: 52px; font-size: 16px;">
-        Join Class
-      </button>
+      <button id="join-btn" class="pj-join" type="button">Join class</button>
     </div>
   </div>
 
@@ -865,11 +932,13 @@ body:not(.is-host) #host-tools{display:none}
       <div class="share-modes" role="group" aria-label="What are you sharing?">
         <button type="button" class="share-chip on" data-share-mode="motion" aria-pressed="true" onclick="setShareMode('motion')"><i class="fas fa-circle-play"></i>Video or animation<small>Smooth playback, includes tab sound</small></button>
         <button type="button" class="share-chip" data-share-mode="detail" aria-pressed="false" onclick="setShareMode('detail')"><i class="fas fa-file-lines"></i>Slides or documents<small>Sharpest text</small></button>
+        <button type="button" class="share-chip" data-share-mode="file" aria-pressed="false" onclick="setShareMode('file')"><i class="fas fa-file-video"></i>Video file<small>From this computer, with sound</small></button>
       </div>
-      <p class="share-tip">Playing a video from your computer (VLC, Movies &amp; TV, a file)? Choose <b>Entire Screen</b> and tick <b>Also share system audio</b>. Windows can only share sound from the entire screen or a Chrome tab, not from a single window. A single window can also show black for video players, and Entire Screen fixes that too.</p>
+      <p class="share-tip" data-tip="screen">Playing a video from your computer? If your player isn't in the window list (Windows Movies &amp; TV often isn't), choose <b>Video file</b> above, or share <b>Entire Screen</b> and tick <b>Also share system audio</b>.</p>
+      <p class="share-tip" data-tip="file" style="display:none">Pick a video from this computer. It plays here with its sound and the class sees it, whatever player you normally use. Use headphones so the sound doesn't echo into your mic.</p>
       <div class="lg-actions">
         <button class="lg-btn lg-btn-ghost" onclick="cancelScreenShare()">Cancel</button>
-        <button class="lg-btn lg-btn-primary" onclick="startScreenSharing()">Start sharing</button>
+        <button id="share-go" class="lg-btn lg-btn-primary" onclick="startScreenSharing()">Start sharing</button>
       </div>
     </div>
   </div>
