@@ -77,7 +77,7 @@ body .card,body .group-item,body .connection-item,body .skeleton-item{
 }
 body .group-item:hover,body .connection-item:hover,body .card:hover{transform:translateY(-2px)!important; box-shadow:0 0 0 1px var(--sk-rim) inset,var(--sk-shadow)!important}
 body .video-container{border-radius:20px; overflow:hidden; box-shadow:var(--sk-shadow-sm)}
-body .avatar,body .connection-avatar{box-shadow:0 0 0 2px var(--sk-rim),0 6px 16px rgba(76,29,149,.2)}
+body .avatar{box-shadow:0 0 0 2px var(--sk-rim),0 6px 16px rgba(76,29,149,.2)}
 
 /* ---------- inputs ---------- */
 body .search-bar,body .input-field,body .textarea-field,
@@ -149,4 +149,54 @@ body .mobile-bottom-nav a:active{transform:scale(.9)}
 
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; scroll-behavior:auto!important}
+}
+
+/* ================= v2: roomy rows, flat inner cards, no AI orb ================= */
+/* The AI assistant orb is removed from every page that loads this skin. */
+body .peerpal-container,body .peerpal-panel,body .peerpal-orb,body #peerpalContainer,body #peerpalPanel{display:none!important}
+
+@media (min-width:1024px){
+  body .sidebar,body .connections{flex:0 0 clamp(300px,24vw,360px)!important; width:clamp(300px,24vw,360px)!important}
+}
+body .sidebar,body .main-content,body .connections{padding:20px!important}
+
+/* the "Suggested Groups" wrapper is not a card inside a card */
+body .sidebar .card{background:transparent!important; box-shadow:none!important; padding:4px 0 0!important; border-radius:0!important}
+body .sidebar .card:hover{transform:none!important; box-shadow:none!important}
+body .sidebar .card > h4{font-size:15px!important; font-weight:700; letter-spacing:-.01em; margin:8px 2px 12px!important}
+body #suggestedGroups{display:flex; flex-direction:column; gap:0}
+body #suggestedGroups > * + *{margin-top:18px}
+body #suggestedGroups h3,body #suggestedGroups h4,body #suggestedGroups h5,body #suggestedGroups [class*="heading"],body #suggestedGroups [class*="label"]{
+  font-size:11px!important; font-weight:700!important; letter-spacing:.09em!important; text-transform:uppercase; color:var(--sk-text-dim)!important; margin:0 2px 8px!important}
+body .discovery-empty{padding:10px 4px!important; font-size:13px!important; text-align:left!important; color:var(--sk-text-dim)!important; line-height:1.45}
+
+/* group + connection rows: name gets the full width, actions sit on their own line */
+body .group-item,body .connection-item{
+  display:grid!important; grid-template-columns:48px minmax(0,1fr)!important;
+  grid-template-areas:"av copy" "av acts"!important; column-gap:12px!important; row-gap:10px!important;
+  align-items:start!important; padding:14px!important; margin:0 0 10px!important; min-height:0!important}
+body .group-item .avatar{grid-area:av!important; width:48px!important; height:48px!important; min-width:48px!important; font-size:18px!important}
+body .connection-avatar{grid-area:av!important; align-items:flex-start!important}
+body .connection-avatar .avatar{width:48px!important; height:48px!important; min-width:48px!important; font-size:16px!important}
+body .dashboard-row-copy,body .connection-info{grid-area:copy!important; gap:3px!important; min-width:0}
+body .dashboard-row-title,body .connection-info > p:first-child{font-size:15px!important; font-weight:650!important; letter-spacing:-.01em}
+body .dashboard-row-copy .text-gray-600,body .connection-info .text-gray-600{font-size:13px!important; color:var(--sk-text-dim)!important}
+body .dashboard-row-copy .text-gray-500,body .connection-info .text-gray-500{font-size:12px!important; color:var(--sk-text-dim)!important; opacity:.85}
+body .dashboard-row-actions,body .connection-actions{
+  grid-area:acts!important; grid-column:auto!important; display:flex!important; flex-direction:row!important;
+  align-items:center!important; justify-content:space-between!important; gap:10px!important; width:100%; max-width:none!important}
+body .dashboard-row-actions .join-btn,body .connection-actions .follow-btn{
+  min-height:34px!important; width:auto!important; flex:0 0 auto!important; padding:0 18px!important; font-size:13px!important; border-radius:999px!important; margin-left:auto; display:inline-flex; align-items:center; justify-content:center}
+body .dashboard-row-actions .join-btn{color:#fff!important; background:var(--sk-grad)!important; box-shadow:0 1px 0 rgba(255,255,255,.45) inset,0 8px 18px rgba(124,58,237,.32)!important}
+body .connection-actions .follow-btn{color:var(--sk-primary)!important; background:transparent!important; box-shadow:0 0 0 1.5px var(--sk-primary) inset!important}
+body .connection-actions .follow-btn:hover{background:rgba(124,58,237,.1)!important}
+/* campus chip: small pill, not a big circle */
+body .dashboard-row-actions .campus-indicator,body .connection-actions .campus-indicator{
+  width:auto!important; height:auto!important; min-width:0!important; padding:4px 10px!important; border-radius:999px!important; font-size:11px!important; letter-spacing:.05em; font-weight:700; line-height:1.2}
+body .group-item:hover,body .connection-item:hover{transform:none!important}
+
+@media (max-width:420px){
+  body .sidebar,body .main-content,body .connections{padding:16px!important}
+  body .group-item,body .connection-item{grid-template-columns:44px minmax(0,1fr)!important; padding:12px!important}
+  body .group-item .avatar,body .connection-avatar .avatar{width:44px!important; height:44px!important; min-width:44px!important}
 }
